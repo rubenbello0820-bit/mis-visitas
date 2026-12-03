@@ -642,7 +642,7 @@ function renderRuta() {
       <p class="note">Se arma con tus clientes Pareto para llegar a tus metas (OFF ${CFG.metas.off}, ON ${CFG.metas.on}). OFF: Moderno y Licorerías. ON: HORECA, Night y Eventos. Cada día queda agrupado por vendedor.</p>
       <label>Desde<input id="rInicio" type="date" value="${proximoHabil()}"></label>
       <label>Ciudad<select id="rCiudad">${ciudades.map((c) => `<option ${c === CIUDAD_DEF ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
-      <div class="lbl">Días que sales a visitar</div><div class="comp-btns" id="rSem">${[1, 2, 3, 4, 5, 6].map((d) => `<button type="button" data-d="${d}" class="${d === 4 || d === 5 ? 'on' : ''}">${DIAS_SEM[d]}</button>`).join('')}</div>
+      <div class="lbl">Días que sales a visitar</div><div class="comp-btns" id="rSem">${[1, 2, 3, 4, 5, 6].map((d) => `<button type="button" data-d="${d}" class="${d >= 3 && d <= 5 ? 'on' : ''}">${DIAS_SEM[d]}</button>`).join('')}</div>
       <p class="note">Si un sábado o domingo sales sin estar en la ruta, igual registra la visita: cuenta para tus KPIs y el cliente se marca ✅ en la ruta.</p>
       <button id="rCrear" class="btn primary full">Armar mi ruta</button></div>`;
     $$('#rSem button').forEach((b) => (b.onclick = () => b.classList.toggle('on')));
