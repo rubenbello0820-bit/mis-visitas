@@ -578,7 +578,9 @@ async function cargarRespaldo(e) {
 // Prioridad pedida por Ruben: OFF = Moderno y Licorerías · ON = HORECA, Night y Eventos. Solo clientes Pareto, agrupados por vendedor.
 const RUTA_OFF = ['Moderno', 'Licorerias'];
 const RUTA_ON = ['HORECA', 'Night', 'Eventos'];
-const FERIADOS = ['2026-12-25', '2027-01-01'];
+// Feriados de Bolivia + 24 de septiembre (Santa Cruz) + vísperas de Navidad y Año Nuevo (no se arma ruta)
+const FERIADOS = ['2026-09-24', '2026-11-02', '2026-12-24', '2026-12-25', '2026-12-31',
+  '2027-01-01', '2027-01-22', '2027-02-08', '2027-02-09', '2027-03-26', '2027-05-01', '2027-05-27', '2027-06-21', '2027-08-06', '2027-09-24', '2027-11-02', '2027-12-24', '2027-12-25', '2027-12-31'];
 function diasHabiles(desde, hasta, sem = [1, 2, 3, 4, 5]) {
   const out = []; const [y, m, d] = desde.split('-').map(Number); const dt = new Date(y, m - 1, d);
   while (ymd(dt) <= hasta) { const w = dt.getDay(); if (sem.includes(w) && !FERIADOS.includes(ymd(dt))) out.push(ymd(dt)); dt.setDate(dt.getDate() + 1); }
