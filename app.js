@@ -653,7 +653,7 @@ function renderRuta() {
   }
   const h = hechasRuta(); const it = RUTA.items;
   const dias = [...new Set(it.map((x) => x.fecha))].sort();
-  if (!dias.includes(rDia)) rDia = dias.find((d) => d >= hoy()) || dias[dias.length - 1] || '';
+  if (!rDia || !rDia.startsWith(RUTA.mes)) rDia = dias.find((d) => d >= hoy()) || dias[dias.length - 1] || RUTA.inicio;
   const K = calcularKPI(RUTA.mes, RUTA.ciudad);
   const real = Object.fromEntries(K.kp.map((x) => [x.k, x]));
   const plan = (seg) => it.filter((x) => x.seg === seg && !x.cancel && !h.has(x.codigo)).length;
@@ -662,35 +662,53 @@ function renderRuta() {
   const delDia = it.filter((x) => x.fecha === rDia);
   const enRuta = new Set(it.map((x) => x.codigo));
   const fuera = VISITAS.filter((v) => !v.deleted && v.fecha === rDia && !enRuta.has(v.codigo) && (!fSeg || v.seg === fSeg));
-  const vends = [...new Set(delDia.filter((x) => !x.cancel && (!fSeg || x.seg === fSeg)).map((x) => x.vendedor))];
+  // Tarjetas de avance (lo que llevas + lo que falta en la ruta)
+  const kpi = (k, t, extra) => { const x = real[k]; const meta = CFG.metas[k] || 0;
+    return `<div class="kpi"><div class="t">${t}</div><div class="v">${x.real}<small style="font-size:14px;color:var(--mut)"> / ${meta}</small></div>
+      <div class="bar"><i style="width:${Math.min(100, meta ? (x.real / meta) * 100 : 0)}%"></i></div><div class="m">${extra}</div></div>`; };
+  // Calendario del mes
+  const [Y, M] = RUTA.mes.split('-').map(Number); const nDias = new Date(Y, M, 0).getDate();
+  const blancos = (new Date(Y, M - 1, 1).getDay() + 6) % 7;
+  const conVisita = new Set(VISITAS.filter((v) => !v.deleted && v.fecha.startsWith(RUTA.mes)).map((v) => v.fecha));
+  let celdas = '<b>L</b><b>M</b><b>M</b><b>J</b><b>V</b><b>S</b><b>D</b>' + '<span></span>'.repeat(blancos);
+  for (let d = 1; d <= nDias; d++) {
+    const f = `${RUTA.mes}-${String(d).padStart(2, '0')}`; const l = it.filter((x) => x.fecha === f && !x.cancel);
+    const pend = l.filter((x) => !h.has(x.codigo)); const off = pend.filter((x) => x.seg === 'OFF').length, on = pend.length - off;
+    const cls = [f === rDia ? 'sel' : '', f === hoy() ? 'hoy' : '', l.length ? (pend.length ? (f < hoy() ? 'atras' : 'plan') : 'ok') : '', FERIADOS.includes(f) ? 'fer' : ''].join(' ');
+    const info = l.length ? (pend.length ? `<i>${off ? off + ' OFF' : ''}${off && on ? '<br>' : ''}${on ? on + ' ON' : ''}</i>` : '<i>✅</i>') : conVisita.has(f) ? '<i>•</i>' : '';
+    celdas += `<button class="${cls}" data-dia="${f}">${d}${info}</button>`;
+  }
+  // Lista del día, agrupada por vendedor: pendientes arriba, hechas abajo
+  const opcionesMover = (x) => `<select data-mov="${esc(x.id)}" aria-label="Opciones"><option value="">⋯</option>${[...new Set(it.map((y) => y.fecha))].sort().filter((d) => d !== x.fecha).map((d) => `<option value="${d}">Mover al ${diaTxt(d, true)}</option>`).join('')}<option value="c">🚫 Cancelar (no pude ir)</option><option value="x">✖ Quitar de la ruta</option></select>`;
   const fila = (x) => { const v = h.get(x.codigo);
-    if (x.cancel) return `<div class="item ruta hecho"><div><b>🚫 ${esc(x.cliente)}</b><div class="meta">Cancelado · ${esc(nombreVend(x.vendedor))}</div></div><button class="btn ghost" data-react="${esc(x.id)}">Reactivar</button></div>`;
+    if (x.cancel) return `<div class="item ruta hecho"><div><b>🚫 ${esc(x.cliente)}</b><div class="meta">Cancelado</div></div><button class="btn ghost chico" data-react="${esc(x.id)}">Reactivar</button></div>`;
     return `<div class="item ruta ${v ? 'hecho' : ''}"><div data-reg="${esc(x.id)}"><b>${v ? '✅ ' : ''}${esc(x.cliente)}</b>
-      <div class="meta">${esc(x.canal)} · Pareto #${x.pos} · ${esc(nombreVend(x.vendedor))}${v ? ` · visitado ${fmtF(v)}` : ''}</div></div>
-      <select data-mov="${esc(x.id)}"><option value="">Mover…</option>${dias.filter((d) => d !== x.fecha).map((d) => `<option value="${d}">${diaTxt(d, true)}</option>`).join('')}<option value="c">🚫 Cancelar (no pude ir)</option><option value="x">✖ Quitar de la ruta</option></select></div>`; };
-  const grupo = (seg, t) => { if (fSeg && fSeg !== seg) return ''; const l = delDia.filter((x) => x.seg === seg); return l.length ? `<h3>${t} <small>${l.filter((x) => h.has(x.codigo)).length}/${l.length}</small></h3>${l.map(fila).join('')}` : ''; };
-  box.innerHTML = `<div class="card"><b>Ruta ${esc(RUTA.ciudad)} · ${esc(RUTA.mes)}</b>
-      <div class="note">Si cumples lo que falta de la ruta llegas a:</div>
-      <table><tr><th>KPI</th><th>Llevas</th><th>En ruta</th><th>Meta</th></tr>
-      <tr><td>Visitas OFF</td><td>${real.off.real}</td><td>+${plan('OFF')}</td><td>${CFG.metas.off}</td></tr>
-      <tr><td>Visitas ON</td><td>${real.on.real}</td><td>+${plan('ON')}</td><td>${CFG.metas.on}</td></tr>
-      <tr><td>Pareto ON</td><td>${real.pareto.real}</td><td>+${plan('ON')}</td><td>${CFG.metas.pareto}</td></tr>
-      <tr><td>KPI 4PM</td><td>${real.k4pm.real}</td><td>+${plan('ON')}*</td><td>${CFG.metas.k4pm}</td></tr></table>
-      <p class="note">* El 4PM solo cuenta si en la visita ON marcas barra, menú e imagen en SI: ve a cada ON con material.</p></div>
-    ${atras.length ? `<div class="card alerta"><b>${atras.length} visitas atrasadas</b><div class="note">De días que ya pasaron.</div><button id="rAtras" class="btn primary full">Pasarlas a los próximos días</button></div>` : ''}
-    <select id="rDia">${dias.map((d) => { const l = it.filter((x) => x.fecha === d); return `<option value="${d}" ${d === rDia ? 'selected' : ''}>${diaTxt(d)} · ${l.filter((x) => !x.cancel).length} clientes${l.some((x) => h.has(x.codigo)) ? ` (${l.filter((x) => h.has(x.codigo)).length} ✅)` : ''}${d === hoy() ? ' · HOY' : ''}</option>`; }).join('')}</select>
-    <div class="card"><b>📞 Avisa antes a los vendedores</b><div class="note">Un toque abre WhatsApp con el mensaje listo; eliges el contacto del vendedor.</div>
-      ${vends.map((v) => `<button class="btn ghost full" data-wa="${esc(v)}">WhatsApp a ${esc(nombreVend(v))} (${delDia.filter((x) => x.vendedor === v).length} clientes)</button>`).join('') || '<p class="note">Este día no tiene clientes.</p>'}</div>
-    <div class="seg" id="rSeg">${[['', 'Todos'], ['OFF', 'Solo OFF'], ['ON', 'Solo ON']].map(([v, t]) => `<button data-v="${v}" class="${fSeg === v ? 'on' : ''}">${t}</button>`).join('')}</div>
-    ${grupo('OFF', 'OFF')}${grupo('ON', 'ON')}
-    ${fuera.length ? `<h3>Visitas fuera de ruta este día <small>${fuera.length}</small></h3>${fuera.map((v) => `<div class="item hecho"><b>✅ ${esc(v.cliente)}</b><div class="meta">${v.seg} · ${esc(canalDe(v) || '')} · suma a tus KPIs</div></div>`).join('')}` : ''}
-    <div class="card"><b>+ Agregar cliente a este día</b><input id="rBuscar" type="search" placeholder="Nombre o código" autocomplete="off"><div id="rRes"></div></div>
+      <div class="meta"><span class="tag ${x.seg === 'ON' ? 'on' : ''}">${x.seg}</span>${esc(x.canal)} · Pareto #${x.pos}${v ? ` · visitado ${fmtF(v)}` : ''}</div></div>${v ? '' : opcionesMover(x)}</div>`; };
+  const lista = delDia.filter((x) => !fSeg || x.seg === fSeg);
+  const vends = [...new Set(lista.map((x) => x.vendedor))];
+  const grupos = vends.map((vd) => { const l = lista.filter((x) => x.vendedor === vd);
+    const pend = l.filter((x) => !x.cancel && !h.has(x.codigo)), listos = l.filter((x) => x.cancel || h.has(x.codigo));
+    return `<div class="vend"><div class="vend-h"><div><b>👤 ${esc(nombreVend(vd))}</b><div class="meta">${pend.length} por visitar${listos.length ? ` · ${listos.length} listos` : ''}</div></div>
+      ${pend.length ? `<button class="btn wa" data-wa="${esc(vd)}">📞 Avisar</button>` : ''}</div>
+      ${pend.map(fila).join('')}${listos.length ? `<details class="listos"><summary>✅ Hechos o cancelados (${listos.length})</summary>${listos.map(fila).join('')}</details>` : ''}</div>`; }).join('');
+  box.innerHTML = `<div class="kpi-grid">
+      ${kpi('off', 'Visitas OFF', `faltan ${plan('OFF')} en ruta`)}${kpi('on', 'Visitas ON', `faltan ${plan('ON')} en ruta`)}
+      ${kpi('pareto', 'Pareto ON', 'cada ON de la ruta es Pareto')}${kpi('k4pm', 'KPI 4PM', 'barra + menú + imagen en SI')}</div>
+    ${atras.length ? `<div class="card alerta"><b>${atras.length} visitas atrasadas</b><button id="rAtras" class="btn primary full">Pasarlas a los próximos días de ruta</button></div>` : ''}
+    <div class="card"><div class="cal-h"><b>📅 ${new Date(Y, M - 1, 1).toLocaleDateString('es-BO', { month: 'long', year: 'numeric' })} · ${esc(RUTA.ciudad)}</b></div>
+      <div class="cal">${celdas}</div>
+      <div class="note"><span class="ley plan"></span> por visitar · <span class="ley ok"></span> completo · <span class="ley atras"></span> atrasado · • visitas fuera de ruta. Toca un día.</div></div>
+    <div class="card dia"><div class="cal-h"><b>${rDia ? diaTxt(rDia) : ''}${rDia === hoy() ? ' · HOY' : ''}</b><small>${delDia.filter((x) => !x.cancel).length} clientes</small></div>
+      <div class="seg" id="rSeg">${[['', 'Todos'], ['OFF', 'OFF'], ['ON', 'ON']].map(([v, t]) => `<button data-v="${v}" class="${fSeg === v ? 'on' : ''}">${t}</button>`).join('')}</div>
+      ${grupos || '<p class="note">No hay clientes de ruta este día. Puedes agregar uno abajo.</p>'}
+      ${fuera.length ? `<div class="vend"><div class="vend-h"><b>Fuera de ruta (${fuera.length})</b></div>${fuera.map((v) => `<div class="item hecho"><b>✅ ${esc(v.cliente)}</b><div class="meta">${v.seg} · ${esc(canalDe(v) || '')} · suma a tus KPIs</div></div>`).join('')}</div>` : ''}
+      <details><summary>+ Agregar cliente a este día</summary><input id="rBuscar" type="search" placeholder="Nombre o código" autocomplete="off"><div id="rRes"></div></details></div>
     <button id="rPdf" class="btn primary full">📄 PDF para mi jefa (plan y hecho)</button>
-    <button id="rRehacer" class="btn ghost full">Rehacer la ruta desde cero</button>`;
+    <details><summary>Más opciones</summary><button id="rRehacer" class="btn ghost full">Rehacer la ruta desde cero</button></details>`;
+  $$('#rutaBox [data-dia]').forEach((b) => (b.onclick = () => { rDia = b.dataset.dia; renderRuta(); $('#rutaBox .dia').scrollIntoView({ behavior: 'smooth', block: 'start' }); }));
   $$('#rSeg button').forEach((b) => (b.onclick = async () => { RUTA.fSeg = b.dataset.v; await guardarRuta(); renderRuta(); }));
   $$('#rutaBox [data-react]').forEach((b) => (b.onclick = async () => { const x = it.find((y) => y.id === b.dataset.react); delete x.cancel; await guardarRuta(); renderRuta(); }));
   $('#rPdf').onclick = reporteRuta;
-  $('#rDia').onchange = () => { rDia = $('#rDia').value; renderRuta(); };
   $$('#rutaBox [data-reg]').forEach((el) => (el.onclick = () => { const x = it.find((y) => y.id === el.dataset.reg); const c = byCode.get(x.codigo); volverA = 'ruta'; abrirVisita(c || null); }));
   $$('#rutaBox [data-mov]').forEach((s) => (s.onchange = async () => {
     const i = it.findIndex((y) => y.id === s.dataset.mov); if (!s.value) return;
