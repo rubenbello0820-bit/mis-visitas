@@ -108,8 +108,9 @@ async function init() {
   if (!base) base = { cols: [], rows: [] }; // la base de ventas NO se publica: se sube desde Ajustes (queda solo en el teléfono)
   setBase(base);
   VISITAS = await dbAll('visitas');
+  RUTA = (await dbGet('kv', 'ruta')) || null;
   await importarHistoricoSiHay();
-  llenarSelects(); bindUI(); renderBusqueda(); renderSync();
+  llenarSelects(); bindUI(); renderBusqueda(); renderSync(); bannerRuta();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   window.addEventListener('online', () => sincronizar());
   setInterval(() => sincronizar(true), 60000);
@@ -151,13 +152,14 @@ function ir(v) {
   if (v === 'historial') renderHistorial();
   if (v === 'panel') renderPanel();
   if (v === 'ajustes') renderAjustes();
+  if (v === 'ruta') renderRuta();
 }
 
 function bindUI() {
   $$('#tabs button').forEach((b) => (b.onclick = () => ir(b.dataset.v)));
   ['#q', '#fCiudad', '#fCanal', '#fPareto'].forEach((s) => $(s).addEventListener('input', renderBusqueda));
   $('#btnNuevo').onclick = () => abrirVisita(null);
-  $('#btnCancelar').onclick = () => { form = null; ir('registrar'); };
+  $('#btnCancelar').onclick = () => { form = null; ir(volverA); volverA = 'registrar'; };
   $('#btnGuardar').onclick = guardarVisita;
   $$('#segBtns button').forEach((b) => (b.onclick = () => { form.seg = b.dataset.v; renderForm(); }));
   $('#fotoIn').onchange = agregarFoto;
@@ -321,7 +323,7 @@ async function guardarVisita() {
   f.updatedAt = Date.now(); f.synced = false; delete f._prefill; delete f._edit;
   await dbPut('visitas', f);
   VISITAS = await dbAll('visitas');
-  form = null; $('#q').value = ''; ir('registrar'); renderBusqueda(); renderSync();
+  form = null; $('#q').value = ''; ir(volverA); volverA = 'registrar'; renderBusqueda(); renderSync(); bannerRuta();
   toast(`✅ Guardada en el teléfono${p.es ? ` · Pareto #${p.pos} · suma a tu KPI` : ''}`);
   sincronizar(true);
 }
@@ -557,7 +559,7 @@ async function recuperar() {
 
 // ---------- Respaldo manual ----------
 async function descargarRespaldo() {
-  const data = { app: 'misvisitas', fecha: hoy(), visitas: await dbAll('visitas'), fotos: await dbAll('fotos'), config: CFG };
+  const data = { app: 'misvisitas', fecha: hoy(), visitas: await dbAll('visitas'), fotos: await dbAll('fotos'), config: CFG, ruta: RUTA };
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
   a.download = `respaldo-visitas-${hoy()}.json`; a.click();
 }
@@ -567,9 +569,190 @@ async function cargarRespaldo(e) {
     const d = JSON.parse(await file.text()); let n = 0;
     for (const v of d.visitas || []) { const loc = await dbGet('visitas', v.id); if (!loc || (v.updatedAt || 0) > (loc.updatedAt || 0)) { await dbPut('visitas', v); n++; } }
     for (const f of d.fotos || []) if (!(await dbGet('fotos', f.id))) await dbPut('fotos', f);
-    VISITAS = await dbAll('visitas'); renderSync(); toast(`Respaldo cargado: ${n} visitas`);
+    if (d.ruta && !RUTA) { RUTA = d.ruta; await dbPut('kv', RUTA, 'ruta'); }
+    VISITAS = await dbAll('visitas'); renderSync(); bannerRuta(); toast(`Respaldo cargado: ${n} visitas`);
   } catch (err) { toast('Archivo de respaldo no válido'); }
 }
 
+// ---------- Plan de ruta (para llegar a tus KPIs) ----------
+// Prioridad pedida por Ruben: OFF = Moderno y Licorerías · ON = HORECA, Night y Eventos. Solo clientes Pareto, agrupados por vendedor.
+const RUTA_OFF = ['Moderno', 'Licorerias'];
+const RUTA_ON = ['HORECA', 'Night', 'Eventos'];
+const FERIADOS = ['2026-12-25', '2027-01-01'];
+function diasHabiles(desde, hasta, sem = [1, 2, 3, 4, 5]) {
+  const out = []; const [y, m, d] = desde.split('-').map(Number); const dt = new Date(y, m - 1, d);
+  while (ymd(dt) <= hasta) { const w = dt.getDay(); if (sem.includes(w) && !FERIADOS.includes(ymd(dt))) out.push(ymd(dt)); dt.setDate(dt.getDate() + 1); }
+  return out;
+}
+const finDeMes = (f) => { const [y, m] = f.split('-').map(Number); return ymd(new Date(y, m, 0)); };
+const nombreVend = (v) => { const s = String(v || '').replace(/^\s*\d+\s*-\s*/, '').trim(); const p = s.split(','); return p.length === 2 ? `${p[1].trim()} ${p[0].trim()}` : s; };
+// Reparte n visitas en los días de forma pareja; agrupa por vendedor para que cada día sea de 1-2 vendedores (misma zona).
+function repartir(clientes, dias, n) {
+  const porVend = new Map();
+  for (const c of clientes.slice(0, n)) { if (!porVend.has(c.vendedor)) porVend.set(c.vendedor, []); porVend.get(c.vendedor).push(c); }
+  const orden = [...porVend.values()].flat();
+  const out = []; let i = 0;
+  dias.forEach((dia, k) => { const cupo = Math.round((n * (k + 1)) / dias.length) - Math.round((n * k) / dias.length); for (let j = 0; j < cupo && i < orden.length; j++) out.push({ fecha: dia, c: orden[i++] }); });
+  return out;
+}
+function generarRuta(lista, visitas, inicio, metas, ciudad, sem = [1, 2, 3, 4, 5]) {
+  const mes = inicio.slice(0, 7), dias = diasHabiles(inicio, finDeMes(inicio), sem);
+  const hechas = visitas.filter((v) => !v.deleted && v.fecha.startsWith(mes) && v.fecha < inicio);
+  const faltan = (seg) => Math.max(0, (seg === 'ON' ? metas.on : metas.off) - hechas.filter((v) => v.seg === seg).length);
+  const prio = (canales) => (a, b) => canales.indexOf(a.canal) - canales.indexOf(b.canal) || a.pos - b.pos;
+  const cand = (canales) => lista.filter((c) => c.ciudad === ciudad && c.pareto && canales.includes(c.canal)).sort(prio(canales));
+  // ON: todo HORECA primero; luego Night y Eventos intercalados (para que entren los dos)
+  const on = cand(['HORECA']); const ne = [cand(['Night']), cand(['Eventos'])];
+  for (let i = 0; ne[0][i] || ne[1][i]; i++) for (const l of ne) if (l[i]) on.push(l[i]);
+  const off = cand(RUTA_OFF);
+  // Moderno primero (sus vendedores van al inicio del mes)
+  const items = [...repartir(off, dias, faltan('OFF')).map((x) => ({ ...x, seg: 'OFF' })), ...repartir(on, dias, faltan('ON')).map((x) => ({ ...x, seg: 'ON' }))]
+    .map(({ fecha, c, seg }) => ({ id: uid(), fecha, seg, codigo: c.codigo, cliente: c.nombre, canal: c.canal, vendedor: c.vendedor, pos: c.pos }));
+  return { ciudad, inicio, mes, sem, creada: hoy(), items };
+}
+
+
+// ---------- Pestaña Ruta ----------
+let RUTA = null; let volverA = 'registrar'; let rDia = '';
+const DIAS_SEM = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+const diaTxt = (f, corto) => { const [y, m, d] = f.split('-').map(Number); const n = DIAS_SEM[new Date(y, m - 1, d).getDay()]; return `${corto ? n.slice(0, 3) : n} ${fmtF(f).slice(0, 5)}`; };
+async function guardarRuta() { await dbPut('kv', RUTA, 'ruta'); bannerRuta(); }
+function hechasRuta() { // código → fecha de la visita (desde que empezó la ruta)
+  const m = new Map(); if (!RUTA) return m;
+  for (const v of VISITAS) if (!v.deleted && v.codigo && v.fecha >= RUTA.inicio && v.fecha.startsWith(RUTA.mes)) m.set(v.codigo, v.fecha);
+  return m;
+}
+function proximoHabil() { const d = new Date(); d.setDate(d.getDate() + 1); while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() + 1); return ymd(d); }
+function bannerRuta() {
+  const b = $('#rutaHoy'); if (!b) return;
+  const l = RUTA ? RUTA.items.filter((x) => x.fecha === hoy()) : [];
+  if (!l.length) { b.classList.add('hidden'); return; }
+  const h = hechasRuta(); const ok = l.filter((x) => h.has(x.codigo)).length;
+  b.classList.remove('hidden'); b.innerHTML = `📍 <b>Hoy en tu ruta: ${ok} de ${l.length} visitados</b> · <u>ver ruta</u>`;
+  b.onclick = () => { rDia = hoy(); ir('ruta'); };
+}
+function renderRuta() {
+  const box = $('#rutaBox');
+  if (!BASE.list.length) { box.innerHTML = '<div class="card">Primero sube tu Export de ventas en ⚙️ Ajustes: la ruta se arma con tu Pareto.</div>'; return; }
+  if (!RUTA) {
+    const ciudades = [...new Set(BASE.list.map((c) => c.ciudad))].sort();
+    box.innerHTML = `<div class="card"><h3 style="margin-top:0">Crear ruta del mes</h3>
+      <p class="note">Se arma con tus clientes Pareto para llegar a tus metas (OFF ${CFG.metas.off}, ON ${CFG.metas.on}). OFF: Moderno y Licorerías. ON: HORECA, Night y Eventos. Cada día queda agrupado por vendedor.</p>
+      <label>Desde<input id="rInicio" type="date" value="${proximoHabil()}"></label>
+      <label>Ciudad<select id="rCiudad">${ciudades.map((c) => `<option ${c === CIUDAD_DEF ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+      <div class="lbl">Días que sales a visitar</div><div class="comp-btns" id="rSem">${[1, 2, 3, 4, 5, 6].map((d) => `<button type="button" data-d="${d}" class="${d === 4 || d === 5 ? 'on' : ''}">${DIAS_SEM[d]}</button>`).join('')}</div>
+      <p class="note">Si un sábado o domingo sales sin estar en la ruta, igual registra la visita: cuenta para tus KPIs y el cliente se marca ✅ en la ruta.</p>
+      <button id="rCrear" class="btn primary full">Armar mi ruta</button></div>`;
+    $$('#rSem button').forEach((b) => (b.onclick = () => b.classList.toggle('on')));
+    $('#rCrear').onclick = async () => {
+      const sem = $$('#rSem button.on').map((b) => +b.dataset.d); if (!sem.length) return toast('Elige al menos un día');
+      RUTA = generarRuta(BASE.list, VISITAS, $('#rInicio').value || proximoHabil(), CFG.metas, $('#rCiudad').value, sem);
+      rDia = RUTA.items[0]?.fecha || ''; await guardarRuta(); renderRuta(); toast(`Ruta lista: ${RUTA.items.length} visitas`);
+    };
+    return;
+  }
+  const h = hechasRuta(); const it = RUTA.items;
+  const dias = [...new Set(it.map((x) => x.fecha))].sort();
+  if (!dias.includes(rDia)) rDia = dias.find((d) => d >= hoy()) || dias[dias.length - 1] || '';
+  const K = calcularKPI(RUTA.mes, RUTA.ciudad);
+  const real = Object.fromEntries(K.kp.map((x) => [x.k, x]));
+  const plan = (seg) => it.filter((x) => x.seg === seg && !x.cancel && !h.has(x.codigo)).length;
+  const atras = it.filter((x) => x.fecha < hoy() && !x.cancel && !h.has(x.codigo));
+  const fSeg = RUTA.fSeg || '';
+  const delDia = it.filter((x) => x.fecha === rDia);
+  const enRuta = new Set(it.map((x) => x.codigo));
+  const fuera = VISITAS.filter((v) => !v.deleted && v.fecha === rDia && !enRuta.has(v.codigo) && (!fSeg || v.seg === fSeg));
+  const vends = [...new Set(delDia.filter((x) => !x.cancel && (!fSeg || x.seg === fSeg)).map((x) => x.vendedor))];
+  const fila = (x) => { const v = h.get(x.codigo);
+    if (x.cancel) return `<div class="item ruta hecho"><div><b>🚫 ${esc(x.cliente)}</b><div class="meta">Cancelado · ${esc(nombreVend(x.vendedor))}</div></div><button class="btn ghost" data-react="${esc(x.id)}">Reactivar</button></div>`;
+    return `<div class="item ruta ${v ? 'hecho' : ''}"><div data-reg="${esc(x.id)}"><b>${v ? '✅ ' : ''}${esc(x.cliente)}</b>
+      <div class="meta">${esc(x.canal)} · Pareto #${x.pos} · ${esc(nombreVend(x.vendedor))}${v ? ` · visitado ${fmtF(v)}` : ''}</div></div>
+      <select data-mov="${esc(x.id)}"><option value="">Mover…</option>${dias.filter((d) => d !== x.fecha).map((d) => `<option value="${d}">${diaTxt(d, true)}</option>`).join('')}<option value="c">🚫 Cancelar (no pude ir)</option><option value="x">✖ Quitar de la ruta</option></select></div>`; };
+  const grupo = (seg, t) => { if (fSeg && fSeg !== seg) return ''; const l = delDia.filter((x) => x.seg === seg); return l.length ? `<h3>${t} <small>${l.filter((x) => h.has(x.codigo)).length}/${l.length}</small></h3>${l.map(fila).join('')}` : ''; };
+  box.innerHTML = `<div class="card"><b>Ruta ${esc(RUTA.ciudad)} · ${esc(RUTA.mes)}</b>
+      <div class="note">Si cumples lo que falta de la ruta llegas a:</div>
+      <table><tr><th>KPI</th><th>Llevas</th><th>En ruta</th><th>Meta</th></tr>
+      <tr><td>Visitas OFF</td><td>${real.off.real}</td><td>+${plan('OFF')}</td><td>${CFG.metas.off}</td></tr>
+      <tr><td>Visitas ON</td><td>${real.on.real}</td><td>+${plan('ON')}</td><td>${CFG.metas.on}</td></tr>
+      <tr><td>Pareto ON</td><td>${real.pareto.real}</td><td>+${plan('ON')}</td><td>${CFG.metas.pareto}</td></tr>
+      <tr><td>KPI 4PM</td><td>${real.k4pm.real}</td><td>+${plan('ON')}*</td><td>${CFG.metas.k4pm}</td></tr></table>
+      <p class="note">* El 4PM solo cuenta si en la visita ON marcas barra, menú e imagen en SI: ve a cada ON con material.</p></div>
+    ${atras.length ? `<div class="card alerta"><b>${atras.length} visitas atrasadas</b><div class="note">De días que ya pasaron.</div><button id="rAtras" class="btn primary full">Pasarlas a los próximos días</button></div>` : ''}
+    <select id="rDia">${dias.map((d) => { const l = it.filter((x) => x.fecha === d); return `<option value="${d}" ${d === rDia ? 'selected' : ''}>${diaTxt(d)} · ${l.filter((x) => !x.cancel).length} clientes${l.some((x) => h.has(x.codigo)) ? ` (${l.filter((x) => h.has(x.codigo)).length} ✅)` : ''}${d === hoy() ? ' · HOY' : ''}</option>`; }).join('')}</select>
+    <div class="card"><b>📞 Avisa antes a los vendedores</b><div class="note">Un toque abre WhatsApp con el mensaje listo; eliges el contacto del vendedor.</div>
+      ${vends.map((v) => `<button class="btn ghost full" data-wa="${esc(v)}">WhatsApp a ${esc(nombreVend(v))} (${delDia.filter((x) => x.vendedor === v).length} clientes)</button>`).join('') || '<p class="note">Este día no tiene clientes.</p>'}</div>
+    <div class="seg" id="rSeg">${[['', 'Todos'], ['OFF', 'Solo OFF'], ['ON', 'Solo ON']].map(([v, t]) => `<button data-v="${v}" class="${fSeg === v ? 'on' : ''}">${t}</button>`).join('')}</div>
+    ${grupo('OFF', 'OFF')}${grupo('ON', 'ON')}
+    ${fuera.length ? `<h3>Visitas fuera de ruta este día <small>${fuera.length}</small></h3>${fuera.map((v) => `<div class="item hecho"><b>✅ ${esc(v.cliente)}</b><div class="meta">${v.seg} · ${esc(canalDe(v) || '')} · suma a tus KPIs</div></div>`).join('')}` : ''}
+    <div class="card"><b>+ Agregar cliente a este día</b><input id="rBuscar" type="search" placeholder="Nombre o código" autocomplete="off"><div id="rRes"></div></div>
+    <button id="rPdf" class="btn primary full">📄 PDF para mi jefa (plan y hecho)</button>
+    <button id="rRehacer" class="btn ghost full">Rehacer la ruta desde cero</button>`;
+  $$('#rSeg button').forEach((b) => (b.onclick = async () => { RUTA.fSeg = b.dataset.v; await guardarRuta(); renderRuta(); }));
+  $$('#rutaBox [data-react]').forEach((b) => (b.onclick = async () => { const x = it.find((y) => y.id === b.dataset.react); delete x.cancel; await guardarRuta(); renderRuta(); }));
+  $('#rPdf').onclick = reporteRuta;
+  $('#rDia').onchange = () => { rDia = $('#rDia').value; renderRuta(); };
+  $$('#rutaBox [data-reg]').forEach((el) => (el.onclick = () => { const x = it.find((y) => y.id === el.dataset.reg); const c = byCode.get(x.codigo); volverA = 'ruta'; abrirVisita(c || null); }));
+  $$('#rutaBox [data-mov]').forEach((s) => (s.onchange = async () => {
+    const i = it.findIndex((y) => y.id === s.dataset.mov); if (!s.value) return;
+    if (s.value === 'x') it.splice(i, 1); else if (s.value === 'c') it[i].cancel = true; else it[i].fecha = s.value;
+    await guardarRuta(); renderRuta(); toast(s.value === 'x' ? 'Quitado de la ruta' : s.value === 'c' ? 'Cancelado. Puedes reactivarlo o moverlo después.' : `Movido al ${diaTxt(s.value)}`);
+  }));
+  $$('#rutaBox [data-wa]').forEach((b) => (b.onclick = () => {
+    const v = b.dataset.wa; const l = delDia.filter((x) => x.vendedor === v && !x.cancel);
+    const txt = `Hola ${nombreVend(v)}, soy Ruben Bello de Fratelli Branca. El ${diaTxt(rDia).toLowerCase()} voy a visitar a tus clientes:\n${l.map((x) => `• ${x.cliente} (${x.canal})`).join('\n')}\n¿Me ayudas avisándoles y contándome si hay algo pendiente (pedido, stock o cobranza)? Gracias.`;
+    window.open('https://wa.me/?text=' + encodeURIComponent(txt), '_blank');
+  }));
+  if ($('#rAtras')) $('#rAtras').onclick = async () => {
+    const prox = dias.filter((d) => d >= hoy()); const extra = diasHabiles(hoy(), finDeMes(RUTA.inicio), RUTA.sem || [1, 2, 3, 4, 5]).filter((d) => !prox.includes(d));
+    const destino = [...new Set([...prox, ...extra])].sort(); if (!destino.length) return toast('Ya no quedan días este mes');
+    atras.forEach((x, k) => (x.fecha = destino[k % destino.length])); await guardarRuta(); renderRuta(); toast(`${atras.length} visitas reprogramadas`);
+  };
+  $('#rBuscar').oninput = () => {
+    const q = norm($('#rBuscar').value); const res = $('#rRes'); if (q.length < 2) { res.innerHTML = ''; return; }
+    const parts = q.split(/\s+/);
+    const l = BASE.list.filter((c) => c.ciudad === RUTA.ciudad && parts.every((p) => c.busq.includes(p))).sort((a, b) => (b.pareto - a.pareto) || a.pos - b.pos).slice(0, 8);
+    res.innerHTML = l.map((c) => `<div class="item" data-add="${esc(c.codigo)}"><b>${esc(c.nombre)}</b><div class="meta">${esc(c.canal)} · ${esc(etiquetaPareto(c))} · ${esc(nombreVend(c.vendedor))}</div></div>`).join('') || '<p class="note">Sin resultados</p>';
+    res.querySelectorAll('[data-add]').forEach((el) => (el.onclick = async () => {
+      const c = byCode.get(el.dataset.add);
+      it.push({ id: uid(), fecha: rDia, seg: segDeCanal(c.canal), codigo: c.codigo, cliente: c.nombre, canal: c.canal, vendedor: c.vendedor, pos: c.pareto ? c.pos : '-' });
+      await guardarRuta(); renderRuta(); toast(`Agregado al ${diaTxt(rDia)}`);
+    }));
+  };
+  $('#rRehacer').onclick = async () => { if (!confirm('¿Borrar esta ruta y armar una nueva? Tus visitas no se tocan.')) return; RUTA = null; await dbPut('kv', null, 'ruta'); renderRuta(); bannerRuta(); };
+}
+
+// Reporte de la ruta para compartir (plan + hecho), en PDF o Excel
+function reporteRuta() {
+  const h = hechasRuta(); const it = RUTA.items.slice().sort((a, b) => a.fecha.localeCompare(b.fecha) || a.seg.localeCompare(b.seg) || a.vendedor.localeCompare(b.vendedor));
+  const enRuta = new Set(it.map((x) => x.codigo));
+  const fuera = VISITAS.filter((v) => !v.deleted && v.fecha >= RUTA.inicio && v.fecha.startsWith(RUTA.mes) && !enRuta.has(v.codigo) && ciudadDe(v) === RUTA.ciudad);
+  const estado = (x) => x.cancel ? 'Cancelada' : h.has(x.codigo) ? `Hecha ${fmtF(h.get(x.codigo))}` : x.fecha < hoy() ? 'Pendiente' : 'Planificada';
+  const filas = [...it.map((x) => ({ Fecha: diaTxt(x.fecha), Segmento: x.seg, Cliente: x.cliente, Canal: x.canal, Pareto: x.pos === '-' ? 'No' : `#${x.pos}`, Vendedor: nombreVend(x.vendedor), Estado: estado(x), _f: x.fecha })),
+    ...fuera.map((v) => ({ Fecha: diaTxt(v.fecha), Segmento: v.seg, Cliente: v.cliente, Canal: canalDe(v) || '', Pareto: paretoDe(v).es ? `#${paretoDe(v).pos}` : 'No', Vendedor: nombreVend(cliDe(v)?.vendedor || ''), Estado: 'Hecha (fuera de ruta)', _f: v.fecha }))]
+    .sort((a, b) => a._f.localeCompare(b._f));
+  const cuenta = (seg, f) => it.filter((x) => x.seg === seg && f(x)).length;
+  const K = calcularKPI(RUTA.mes, RUTA.ciudad);
+  const [y, m] = RUTA.mes.split('-'); const nomMes = new Date(+y, +m - 1, 1).toLocaleDateString('es-BO', { month: 'long', year: 'numeric' });
+  const r = $('#reporte'); let dia = '';
+  r.innerHTML = `<div class="rep-actions"><button class="btn primary" id="rPrint">Guardar PDF / Compartir</button><button class="btn" id="rXls">Descargar Excel</button><button class="btn" id="rClose">Cerrar</button></div>
+    <h1>Plan de ruta ${esc(RUTA.ciudad)} — ${esc(nomMes)}</h1><div>Ruben Bello · Brand Activator · Actualizado ${fmtF(hoy())}</div>
+    <h2>Resumen</h2><table><tr><th></th><th>Planificadas</th><th>Hechas</th><th>Canceladas</th><th>Por hacer</th></tr>
+    ${['OFF', 'ON'].map((sg) => `<tr><td>${sg}</td><td>${cuenta(sg, () => true)}</td><td>${cuenta(sg, (x) => !x.cancel && h.has(x.codigo))}</td><td>${cuenta(sg, (x) => x.cancel)}</td><td>${cuenta(sg, (x) => !x.cancel && !h.has(x.codigo))}</td></tr>`).join('')}
+    <tr><td>Fuera de ruta</td><td>-</td><td>${fuera.length}</td><td>-</td><td>-</td></tr></table>
+    <h2>KPIs del mes</h2><table><tr><th>KPI</th><th>Meta</th><th>Real</th><th>Cumplimiento</th></tr>${K.kp.map((x) => `<tr><td>${x.t}</td><td>${x.meta}</td><td>${x.real}</td><td>${pct(x.cumpl)}</td></tr>`).join('')}</table>
+    <h2>Calendario de visitas</h2><table><tr><th>Seg.</th><th>Cliente</th><th>Canal</th><th>Pareto</th><th>Vendedor</th><th>Estado</th></tr>
+    ${filas.map((f) => { const cab = f._f !== dia ? `<tr><th colspan="6" style="background:#e9dcdd">${esc(f.Fecha)}</th></tr>` : ''; dia = f._f;
+      return cab + `<tr><td>${f.Segmento}</td><td>${esc(f.Cliente)}</td><td>${esc(f.Canal)}</td><td>${f.Pareto}</td><td>${esc(f.Vendedor)}</td><td>${f.Estado}</td></tr>`; }).join('')}</table>`;
+  r.classList.remove('hidden'); $('main').classList.add('hidden'); $('#tabs').classList.add('hidden'); window.scrollTo(0, 0);
+  $('#rClose').onclick = () => { r.classList.add('hidden'); $('main').classList.remove('hidden'); $('#tabs').classList.remove('hidden'); };
+  $('#rPrint').onclick = () => window.print();
+  $('#rXls').onclick = () => {
+    if (!window.XLSX) return toast('Excel no disponible sin conexión la primera vez');
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(filas.map(({ _f, ...f }) => f)), 'Ruta');
+    XLSX.writeFile(wb, `Ruta ${RUTA.ciudad} ${RUTA.mes}.xlsx`);
+  };
+}
+
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && !window.__TEST__) init();
-if (typeof module !== 'undefined') module.exports = { calcularBase };
+if (typeof module !== 'undefined') module.exports = { calcularBase, generarRuta };

@@ -32,6 +32,7 @@
         <option value="T">Top Pareto (vol.)</option>
       </select>
     </div>
+    <div id="rutaHoy" class="card alerta hidden" style="cursor:pointer"></div>
     <div id="resultados" class="list"></div>
     <button id="btnNuevo" class="btn ghost full">+ Cliente nuevo (no está en la base)</button>
   </section>
@@ -84,6 +85,11 @@
       <button id="btnCancelar" class="btn ghost">Cancelar</button>
       <button id="btnGuardar" class="btn primary">Guardar visita</button>
     </div>
+  </section>
+
+  <!-- RUTA -->
+  <section id="v-ruta" class="view">
+    <div id="rutaBox"></div>
   </section>
 
   <!-- HISTORIAL -->
@@ -155,6 +161,7 @@
 
 <nav id="tabs">
   <button data-v="registrar" class="on">➕<span>Registrar</span></button>
+  <button data-v="ruta">🗺️<span>Ruta</span></button>
   <button data-v="historial">🗂️<span>Historial</span></button>
   <button data-v="panel">📊<span>Panel</span></button>
   <button data-v="ajustes">⚙️<span>Ajustes</span></button>
