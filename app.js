@@ -437,7 +437,7 @@ function reporteMensual() {
   const [y, m] = mes.split('-'); const nomMes = new Date(+y, +m - 1, 1).toLocaleDateString('es-BO', { month: 'long', year: 'numeric' });
   const r = $('#reporte');
   r.innerHTML = `<div class="rep-actions"><button class="btn primary" id="rPrint">Guardar PDF / Imprimir</button><button class="btn" id="rXls">Descargar Excel</button><button class="btn" id="rClose">Cerrar</button></div>
-    <h1>Reporte mensual de visitas — ${esc(nomMes)}</h1><div>Brand Activator · ${ciu ? esc(ciu) : 'Todas las ciudades'} · Generado ${fmtF(hoy())}</div>
+    <div class="rep-logo"><img src="logo.png" alt=""><img src="logo-texto.png" alt="Fernet Branca"></div><h1>Reporte mensual de visitas — ${esc(nomMes)}</h1><div>Brand Activator · ${ciu ? esc(ciu) : 'Todas las ciudades'} · Generado ${fmtF(hoy())}</div>
     <h2>Resumen de KPIs</h2><table><tr><th>KPI</th><th>Meta</th><th>Real</th><th>Cumplimiento</th><th>Peso</th><th>Aporte</th></tr>
     ${K.kp.map((x) => `<tr><td>${x.t}</td><td>${x.meta}</td><td>${x.real}</td><td>${pct(x.cumpl)}</td><td>${x.w}%</td><td>${pct(x.aporte)}</td></tr>`).join('')}</table>
     <h2>Cálculo de comisión</h2><table><tr><td>Básico</td><td>${bs(K.basico)}</td></tr><tr><td>Variable (${bs(CFG.com.variable)} × ${pct(K.factor)})</td><td>${bs(K.variable)}</td></tr><tr><th>Total a pagar</th><th>${bs(K.total)} · USD ${(K.total / (Number(CFG.com.tc) || 6.96)).toFixed(2)}</th></tr></table>
@@ -597,8 +597,12 @@ function repartir(clientes, dias, n) {
   dias.forEach((dia, k) => { const cupo = Math.round((n * (k + 1)) / dias.length) - Math.round((n * k) / dias.length); for (let j = 0; j < cupo && i < orden.length; j++) out.push({ fecha: dia, c: orden[i++] }); });
   return out;
 }
-function generarRuta(lista, visitas, inicio, metas, ciudad, sem = [1, 2, 3, 4, 5]) {
-  const mes = inicio.slice(0, 7), dias = diasHabiles(inicio, finDeMes(inicio), sem);
+// sem = { OFF: días de la semana para OFF, ON: días para ON } (0 = domingo … 6 = sábado)
+const SEM_DEF = { OFF: [3, 4], ON: [5, 6] };
+function generarRuta(lista, visitas, inicio, metas, ciudad, sem = SEM_DEF) {
+  if (Array.isArray(sem)) sem = { OFF: sem, ON: sem };
+  const mes = inicio.slice(0, 7), fin = finDeMes(inicio);
+  const diasOff = diasHabiles(inicio, fin, sem.OFF), diasOn = diasHabiles(inicio, fin, sem.ON);
   const hechas = visitas.filter((v) => !v.deleted && v.fecha.startsWith(mes) && v.fecha < inicio);
   const faltan = (seg) => Math.max(0, (seg === 'ON' ? metas.on : metas.off) - hechas.filter((v) => v.seg === seg).length);
   const prio = (canales) => (a, b) => canales.indexOf(a.canal) - canales.indexOf(b.canal) || a.pos - b.pos;
@@ -608,7 +612,7 @@ function generarRuta(lista, visitas, inicio, metas, ciudad, sem = [1, 2, 3, 4, 5
   for (let i = 0; ne[0][i] || ne[1][i]; i++) for (const l of ne) if (l[i]) on.push(l[i]);
   const off = cand(RUTA_OFF);
   // Moderno primero (sus vendedores van al inicio del mes)
-  const items = [...repartir(off, dias, faltan('OFF')).map((x) => ({ ...x, seg: 'OFF' })), ...repartir(on, dias, faltan('ON')).map((x) => ({ ...x, seg: 'ON' }))]
+  const items = [...repartir(off, diasOff, faltan('OFF')).map((x) => ({ ...x, seg: 'OFF' })), ...repartir(on, diasOn, faltan('ON')).map((x) => ({ ...x, seg: 'ON' }))]
     .map(({ fecha, c, seg }) => ({ id: uid(), fecha, seg, codigo: c.codigo, cliente: c.nombre, canal: c.canal, vendedor: c.vendedor, pos: c.pos }));
   return { ciudad, inicio, mes, sem, creada: hoy(), items };
 }
@@ -642,14 +646,16 @@ function renderRuta() {
       <p class="note">Se arma con tus clientes Pareto para llegar a tus metas (OFF ${CFG.metas.off}, ON ${CFG.metas.on}). OFF: Moderno y Licorerías. ON: HORECA, Night y Eventos. Cada día queda agrupado por vendedor.</p>
       <label>Desde<input id="rInicio" type="date" value="${proximoHabil()}"></label>
       <label>Ciudad<select id="rCiudad">${ciudades.map((c) => `<option ${c === CIUDAD_DEF ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
-      <div class="lbl">Días que sales a visitar</div><div class="comp-btns" id="rSem">${[1, 2, 3, 4, 5, 6].map((d) => `<button type="button" data-d="${d}" class="${d >= 3 && d <= 5 ? 'on' : ''}">${DIAS_SEM[d]}</button>`).join('')}</div>
+      ${['OFF', 'ON'].map((sg) => `<div class="lbl">Días para visitas ${sg}</div><div class="comp-btns" data-sem="${sg}">${[1, 2, 3, 4, 5, 6].map((d) => `<button type="button" data-d="${d}" class="${SEM_DEF[sg].includes(d) ? 'on' : ''}">${DIAS_SEM[d]}</button>`).join('')}</div>`).join('')}
+      <p class="note">No se arma ruta en feriados ni el 24 y 31 de diciembre.</p>
       <p class="note">Si un sábado o domingo sales sin estar en la ruta, igual registra la visita: cuenta para tus KPIs y el cliente se marca ✅ en la ruta.</p>
       <button id="rCrear" class="btn primary full">Armar mi ruta</button></div>`;
-    $$('#rSem button').forEach((b) => (b.onclick = () => b.classList.toggle('on')));
+    $$('[data-sem] button').forEach((b) => (b.onclick = () => b.classList.toggle('on')));
     $('#rCrear').onclick = async () => {
-      const sem = $$('#rSem button.on').map((b) => +b.dataset.d); if (!sem.length) return toast('Elige al menos un día');
+      const sem = { OFF: $$('[data-sem=OFF] button.on').map((b) => +b.dataset.d), ON: $$('[data-sem=ON] button.on').map((b) => +b.dataset.d) };
+      if (!sem.OFF.length || !sem.ON.length) return toast('Elige al menos un día para OFF y uno para ON');
       RUTA = generarRuta(BASE.list, VISITAS, $('#rInicio').value || proximoHabil(), CFG.metas, $('#rCiudad').value, sem);
-      rDia = RUTA.items[0]?.fecha || ''; await guardarRuta(); renderRuta(); toast(`Ruta lista: ${RUTA.items.length} visitas`);
+      rDia = ''; await guardarRuta(); renderRuta(); toast(`Ruta lista: ${RUTA.items.length} visitas`);
     };
     return;
   }
@@ -723,9 +729,13 @@ function renderRuta() {
     window.open('https://wa.me/?text=' + encodeURIComponent(txt), '_blank');
   }));
   if ($('#rAtras')) $('#rAtras').onclick = async () => {
-    const prox = dias.filter((d) => d >= hoy()); const extra = diasHabiles(hoy(), finDeMes(RUTA.inicio), RUTA.sem || [1, 2, 3, 4, 5]).filter((d) => !prox.includes(d));
-    const destino = [...new Set([...prox, ...extra])].sort(); if (!destino.length) return toast('Ya no quedan días este mes');
-    atras.forEach((x, k) => (x.fecha = destino[k % destino.length])); await guardarRuta(); renderRuta(); toast(`${atras.length} visitas reprogramadas`);
+    const sem = Array.isArray(RUTA.sem) ? { OFF: RUTA.sem, ON: RUTA.sem } : (RUTA.sem || SEM_DEF); let n = 0;
+    for (const sg of ['OFF', 'ON']) {
+      const destino = diasHabiles(hoy(), finDeMes(RUTA.inicio), sem[sg]); const l = atras.filter((x) => x.seg === sg);
+      if (destino.length) l.forEach((x, k) => { x.fecha = destino[k % destino.length]; n++; });
+    }
+    if (!n) return toast('Ya no quedan días este mes');
+    await guardarRuta(); renderRuta(); toast(`${n} visitas reprogramadas`);
   };
   $('#rBuscar').oninput = () => {
     const q = norm($('#rBuscar').value); const res = $('#rRes'); if (q.length < 2) { res.innerHTML = ''; return; }
@@ -755,7 +765,7 @@ function reporteRuta() {
   const [y, m] = RUTA.mes.split('-'); const nomMes = new Date(+y, +m - 1, 1).toLocaleDateString('es-BO', { month: 'long', year: 'numeric' });
   const r = $('#reporte'); let dia = '';
   r.innerHTML = `<div class="rep-actions"><button class="btn primary" id="rPrint">Guardar PDF / Compartir</button><button class="btn" id="rXls">Descargar Excel</button><button class="btn" id="rClose">Cerrar</button></div>
-    <h1>Plan de ruta ${esc(RUTA.ciudad)} — ${esc(nomMes)}</h1><div>Ruben Bello · Brand Activator · Actualizado ${fmtF(hoy())}</div>
+    <div class="rep-logo"><img src="logo.png" alt=""><img src="logo-texto.png" alt="Fernet Branca"></div><h1>Plan de ruta ${esc(RUTA.ciudad)} — ${esc(nomMes)}</h1><div>Ruben Bello · Brand Activator · Actualizado ${fmtF(hoy())}</div>
     <h2>Resumen</h2><table><tr><th></th><th>Planificadas</th><th>Hechas</th><th>Canceladas</th><th>Por hacer</th></tr>
     ${['OFF', 'ON'].map((sg) => `<tr><td>${sg}</td><td>${cuenta(sg, () => true)}</td><td>${cuenta(sg, (x) => !x.cancel && h.has(x.codigo))}</td><td>${cuenta(sg, (x) => x.cancel)}</td><td>${cuenta(sg, (x) => !x.cancel && !h.has(x.codigo))}</td></tr>`).join('')}
     <tr><td>Fuera de ruta</td><td>-</td><td>${fuera.length}</td><td>-</td><td>-</td></tr></table>
