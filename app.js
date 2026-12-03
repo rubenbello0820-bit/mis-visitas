@@ -701,7 +701,7 @@ function renderRuta() {
     <div class="card dia"><div class="cal-h"><b>${rDia ? diaTxt(rDia) : ''}${rDia === hoy() ? ' · HOY' : ''}</b><small>${delDia.filter((x) => !x.cancel).length} clientes</small></div>
       <div class="seg" id="rSeg">${[['', 'Todos'], ['OFF', 'OFF'], ['ON', 'ON']].map(([v, t]) => `<button data-v="${v}" class="${fSeg === v ? 'on' : ''}">${t}</button>`).join('')}</div>
       ${grupos || '<p class="note">No hay clientes de ruta este día. Puedes agregar uno abajo.</p>'}
-      ${fuera.length ? `<div class="vend"><div class="vend-h"><b>Fuera de ruta (${fuera.length})</b></div>${fuera.map((v) => `<div class="item hecho"><b>✅ ${esc(v.cliente)}</b><div class="meta">${v.seg} · ${esc(canalDe(v) || '')} · suma a tus KPIs</div></div>`).join('')}</div>` : ''}
+      ${fuera.length ? `<div class="vend"><div class="vend-h"><b>Fuera de ruta (${fuera.length})</b></div>${fuera.map((v) => `<div class="item hecho"><b>✅ ${esc(v.cliente)}</b><div class="meta"><span class="tag ${v.seg === 'ON' ? 'on' : ''}">${v.seg}</span>${esc(canalDe(v) || '')} · ${paretoDe(v).es ? `Pareto #${paretoDe(v).pos}` : 'No Pareto'} · ${v.seg === 'OFF' ? 'suma a Visitas OFF' : paretoDe(v).es ? 'suma a ON y Pareto ON' : 'suma a Visitas ON (no a Pareto)'}</div></div>`).join('')}</div>` : ''}
       <details><summary>+ Agregar cliente a este día</summary><input id="rBuscar" type="search" placeholder="Nombre o código" autocomplete="off"><div id="rRes"></div></details></div>
     <button id="rPdf" class="btn primary full">📄 PDF para mi jefa (plan y hecho)</button>
     <details><summary>Más opciones</summary><button id="rRehacer" class="btn ghost full">Rehacer la ruta desde cero</button></details>`;
@@ -717,7 +717,7 @@ function renderRuta() {
   }));
   $$('#rutaBox [data-wa]').forEach((b) => (b.onclick = () => {
     const v = b.dataset.wa; const l = delDia.filter((x) => x.vendedor === v && !x.cancel);
-    const txt = `Hola ${nombreVend(v)}, soy Ruben Bello de Fratelli Branca. El ${diaTxt(rDia).toLowerCase()} voy a visitar a tus clientes:\n${l.map((x) => `• ${x.cliente} (${x.canal})`).join('\n')}\n¿Me ayudas avisándoles y contándome si hay algo pendiente (pedido, stock o cobranza)? Gracias.`;
+    const txt = `Hola ${nombreVend(v)}, soy Ruben Bello, Brand Junior de Branca de D&M. El ${diaTxt(rDia).toLowerCase()} voy a visitar a tus clientes:\n${l.map((x) => `• ${x.cliente}`).join('\n')}\n¿Te puedo acompañar en tu ruta? Si no, voy solo. Solo voy a ver precios, exhibiciones, etc.`;
     window.open('https://wa.me/?text=' + encodeURIComponent(txt), '_blank');
   }));
   if ($('#rAtras')) $('#rAtras').onclick = async () => {
