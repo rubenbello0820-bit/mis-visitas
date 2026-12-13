@@ -1,5 +1,5 @@
 // Service worker: guarda la app en el teléfono para que abra sin señal.
-const CACHE = 'misvisitas-v8';
+const CACHE = 'misvisitas-v9';
 const ARCHIVOS = ['./', 'index.html', 'style.css', 'app.js', 'manifest.json', 'icon-192.png', 'logo.png', 'logo-texto.png', 'icon-512.png',
   'vendor/chart.umd.min.js', 'vendor/xlsx.full.min.js'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ARCHIVOS)).then(() => self.skipWaiting())); });

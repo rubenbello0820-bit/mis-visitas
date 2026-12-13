@@ -99,6 +99,38 @@ function canalDe(v) { const c = cliDe(v); return c ? c.canal : v.canal; }
 const segDeCanal = (canal) => (ON_CANALES.includes(canal) ? 'ON' : 'OFF');
 function etiquetaPareto(c) { return c.pareto ? `Pareto #${c.pos} de ${c.canal} ${c.ciudad}` : 'No Pareto'; }
 
+// ---------- Ubicación GPS (gratis: GPS del teléfono + enlace normal de Google Maps, sin llave de pago) ----------
+const claveCli = (v) => (v.codigo ? String(v.codigo).toUpperCase().trim() : 'n:' + norm(v.cliente));
+// Ubicación de cada cliente = la de su visita más reciente que tenga ubicación marcada
+function ubicaciones() {
+  const m = new Map();
+  for (const v of VISITAS) if (!v.deleted && v.ubic && v.ubic.lat != null) {
+    const k = claveCli(v), p = m.get(k);
+    if (!p || v.fecha > p.fecha || (v.fecha === p.fecha && (v.createdAt || 0) > (p.createdAt || 0))) m.set(k, { ...v.ubic, fecha: v.fecha });
+  }
+  return m;
+}
+const mapsUrl = (u) => `https://www.google.com/maps/dir/?api=1&destination=${u.lat},${u.lng}`;
+const btnMapa = (u, txt = '📍 Cómo llegar') => u ? `<a class="btn maps" href="${mapsUrl(u)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${txt}</a>` : '';
+function leerGPS() {
+  return new Promise((ok, mal) => {
+    if (!navigator.geolocation) return mal(new Error('Este teléfono no permite GPS en la app'));
+    navigator.geolocation.getCurrentPosition(
+      (p) => ok({ lat: Math.round(p.coords.latitude * 1e6) / 1e6, lng: Math.round(p.coords.longitude * 1e6) / 1e6, prec: Math.round(p.coords.accuracy || 0), t: Date.now() }),
+      (e) => mal(new Error(e.code === 1 ? 'No diste permiso de ubicación a la app' : e.code === 3 ? 'El GPS tardó demasiado' : 'No se pudo leer el GPS')),
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 30000 });
+  });
+}
+// Ventana Sí / No (más clara que la del navegador)
+function preguntar(titulo, texto, si = 'Sí', no = 'No') {
+  return new Promise((ok) => {
+    const d = document.createElement('div'); d.className = 'modal';
+    d.innerHTML = `<div class="modal-box"><div class="modal-t">${titulo}</div><p>${texto}</p><div class="row2"><button class="btn ghost" data-r="0">${no}</button><button class="btn primary" data-r="1">${si}</button></div></div>`;
+    d.querySelectorAll('button').forEach((b) => (b.onclick = () => { d.remove(); ok(b.dataset.r === '1'); }));
+    document.body.appendChild(d);
+  });
+}
+
 // ---------- Inicio ----------
 async function init() {
   await openDB();
@@ -187,13 +219,13 @@ function renderBusqueda() {
   else if (!fp && !fca) { l = []; }
   l.sort(fp === 'T' ? (a, b) => b.c9l - a.c9l : (a, b) => (b.pareto - a.pareto) || (a.pos - b.pos));
   if (exacto && !l.includes(exacto)) l.unshift(exacto);
-  const ult = ultimaPorCodigo();
+  const ult = ultimaPorCodigo(), ubs = ubicaciones();
   box.innerHTML = l.slice(0, 60).map((c) => {
-    const u = ult.get(c.codigo);
+    const u = ult.get(c.codigo), ub = ubs.get(c.codigo);
     return `<div class="item" data-c="${esc(c.codigo)}"><b>${esc(c.nombre)}</b>
       <div class="meta">${esc(c.codigo)} · ${esc(c.canal)} · ${esc(c.ciudad)} · ${esc(c.vendedor)}</div>
       <span class="tag ${c.pareto ? 'p' : ''}">${esc(etiquetaPareto(c))}</span>
-      ${u ? `<span class="tag">Última visita ${fmtF(u.fecha)}</span>` : ''}</div>`;
+      ${u ? `<span class="tag">Última visita ${fmtF(u.fecha)}</span>` : ''}${btnMapa(ub)}</div>`;
   }).join('') || (!BASE.list.length ? '<div class="card"><b>Primer paso:</b> sube tu Export de ventas en ⚙️ Ajustes → Base de ventas. Se calcula tu Pareto en el teléfono.</div>' : q.length >= 2 ? '<p class="note">Sin resultados. Si es un cliente nuevo, usa el botón de abajo.</p>' : '<p class="note">Escribe 2-3 letras del nombre o pega el código del cliente.</p>');
   box.querySelectorAll('.item').forEach((el) => (el.onclick = () => abrirVisita(byCode.get(el.dataset.c))));
 }
@@ -233,6 +265,11 @@ function renderForm() {
   $('#cliCard').innerHTML = f.nuevo && !c ? '<b>Cliente nuevo</b><div class="meta note">No está en la base de ventas: cuenta como No Pareto.</div>'
     : `<b>${esc(f.cliente)}</b><div class="note">${esc(f.codigo)} · ${esc(c?.canal || f.canal)} · ${esc(c?.ciudad || f.ciudad)} · ${esc(c?.vendedor || '')}</div>
        ${c ? `<span class="tag ${c.pareto ? 'p' : ''}">${esc(etiquetaPareto(c))}</span><span class="tag">C9L ${c.c9l.toFixed(2)}</span>${(c.marcas || []).map((m) => `<span class="tag ok">${esc(m)}</span>`).join('')}` : '<span class="tag">Sin ventas 2026 en la base: No Pareto</span>'}`;
+  const ubCli = ubicaciones().get(claveCli(f));
+  $('#cliCard').innerHTML += f.ubic
+    ? `<div class="ubic">📍 Esta visita tiene ubicación (±${f.ubic.prec} m) ${btnMapa(f.ubic, 'Ver en Maps')} <button type="button" class="btn ghost chico" id="ubQuitar">Quitar</button></div>`
+    : ubCli ? `<div class="ubic">📍 Ubicación del cliente (marcada el ${fmtF(ubCli.fecha)}) ${btnMapa(ubCli)}</div>` : '';
+  if ($('#ubQuitar')) $('#ubQuitar').onclick = async () => { if (await preguntar('¿Quitar la ubicación de esta visita?', 'La visita queda igual, solo sin el punto de GPS.', 'Quitar', 'Cancelar')) { delete f.ubic; renderForm(); } };
   $('#nuevoBox').classList.toggle('hidden', !(f.nuevo && !c));
   if (f.nuevo) { $('#nNombre').value = f.cliente || ''; if (f.ciudad) $('#nCiudad').value = f.ciudad; if (f.canal) $('#nCanal').value = f.canal; }
   $('#fFecha').value = f.fecha;
@@ -317,6 +354,17 @@ async function guardarVisita() {
     if (!f.cliente) return toast('Escribe el nombre del cliente nuevo');
   }
   const p = paretoDe(f); f.pareto = p.es ? 'SI' : 'NO'; f.pareto_pos = p.es ? p.pos : null; // copia informativa
+  // Ubicación: se pregunta antes de guardar. Sí = se marca con el GPS. No = se guarda la visita sin ubicación.
+  let msgUbic = '';
+  if (!f.ubic && (!f._edit || f.fecha === hoy())) { // al editar una visita vieja no se pregunta (ya no estás ahí)
+    const b = $('#btnGuardar');
+    if (await preguntar('📍 ¿Estás en la ubicación exacta del cliente?', 'Si dices <b>Sí</b>, marco este lugar con el GPS para que después puedas llegar con Google Maps. Si dices <b>No</b>, la visita se guarda igual, sin ubicación.')) {
+      b.disabled = true; b.textContent = 'Leyendo GPS…';
+      try { f.ubic = await leerGPS(); msgUbic = ` · 📍 ubicación marcada (±${f.ubic.prec} m)`; }
+      catch (e) { msgUbic = ` · ⚠️ ${e.message}: se guardó sin ubicación`; }
+      b.disabled = false;
+    }
+  }
   // Fotos: se guardan aparte (pesadas) y la visita guarda solo la referencia
   for (const ft of f.fotos) if (ft.data && !(await dbGet('fotos', ft.id))) await dbPut('fotos', { id: ft.id, visitaId: f.id, data: ft.data, synced: false });
   f.fotos = f.fotos.map((ft) => ({ id: ft.id, url: ft.url || null }));
@@ -324,7 +372,7 @@ async function guardarVisita() {
   await dbPut('visitas', f);
   VISITAS = await dbAll('visitas');
   form = null; $('#q').value = ''; ir(volverA); volverA = 'registrar'; renderBusqueda(); renderSync(); bannerRuta();
-  toast(`✅ Guardada en el teléfono${p.es ? ` · Pareto #${p.pos} · suma a tu KPI` : ''}`);
+  toast(`✅ Guardada en el teléfono${p.es ? ` · Pareto #${p.pos} · suma a tu KPI` : ''}${msgUbic}`, msgUbic ? 4500 : 2500);
   sincronizar(true);
 }
 
@@ -332,10 +380,11 @@ async function guardarVisita() {
 async function renderHistorial() {
   const mes = $('#hMes').value, ciu = $('#hCiudad').value;
   const l = VISITAS.filter((v) => !v.deleted && (!mes || v.fecha.startsWith(mes)) && (!ciu || ciudadDe(v) === ciu)).sort((a, b) => (b.fecha.localeCompare(a.fecha)) || (b.createdAt - a.createdAt));
-  const total = VISITAS.filter((v) => !v.deleted).length;
+  const total = VISITAS.filter((v) => !v.deleted).length, ubs = ubicaciones();
   $('#hList').innerHTML = `<p class="note">${l.length} visitas en ${mes ? fmtF(mes + '-01').slice(3) : 'todos los meses'} · ${total} en total en el teléfono${total && !l.length ? ' (cambia el mes arriba o bórralo para ver todas)' : ''}${!total ? ' · Si ya tienes visitas en tu Sheet, ve a ⚙️ Ajustes y toca "Recuperar desde Sheets"' : ''}</p>` + l.map((v) => { const p = paretoDe(v);
     return `<div class="item" data-id="${v.id}"><b>${esc(v.cliente)}</b><div class="meta">${fmtF(v.fecha)} · ${v.seg} · ${esc(canalDe(v))} · ${esc(ciudadDe(v))}</div>
-      <span class="tag ${p.es ? 'p' : ''}">${p.es ? `Pareto #${p.pos}` : 'No Pareto'}</span><span class="tag ${v.synced ? 'ok' : 'warn'}">${v.synced ? 'Sincronizada' : 'Pendiente'}</span>
+      <span class="tag ${p.es ? 'p' : ''}">${p.es ? `Pareto #${p.pos}` : 'No Pareto'}</span><span class="tag ${v.synced ? 'ok' : 'warn'}">${v.synced ? 'Sincronizada' : 'Pendiente'}</span>${v.ubic ? '<span class="tag">📍 Con ubicación</span>' : ''}
+      ${btnMapa(v.ubic || ubs.get(claveCli(v)))}
       <div class="row2"><button class="btn ghost" data-a="edit">Editar</button><button class="btn ghost" data-a="del">Borrar</button></div></div>`; }).join('');
   $$('#hList .item button').forEach((b) => (b.onclick = async (e) => {
     e.stopPropagation(); const v = VISITAS.find((x) => x.id === b.closest('.item').dataset.id);
@@ -659,7 +708,7 @@ function renderRuta() {
     };
     return;
   }
-  const h = hechasRuta(); const it = RUTA.items;
+  const h = hechasRuta(); const it = RUTA.items; const ubs = ubicaciones();
   const dias = [...new Set(it.map((x) => x.fecha))].sort();
   if (!rDia || !rDia.startsWith(RUTA.mes)) rDia = dias.find((d) => d >= hoy()) || dias[dias.length - 1] || RUTA.inicio;
   const K = calcularKPI(RUTA.mes, RUTA.ciudad);
@@ -691,7 +740,8 @@ function renderRuta() {
   const fila = (x) => { const v = h.get(x.codigo);
     if (x.cancel) return `<div class="item ruta hecho"><div><b>🚫 ${esc(x.cliente)}</b><div class="meta">Cancelado</div></div><button class="btn ghost chico" data-react="${esc(x.id)}">Reactivar</button></div>`;
     return `<div class="item ruta ${v ? 'hecho' : ''}"><div data-reg="${esc(x.id)}"><b>${v ? '✅ ' : ''}${esc(x.cliente)}</b>
-      <div class="meta"><span class="tag ${x.seg === 'ON' ? 'on' : ''}">${x.seg}</span>${esc(x.canal)} · Pareto #${x.pos}${v ? ` · visitado ${fmtF(v)}` : ''}</div></div>${v ? '' : opcionesMover(x)}</div>`; };
+      <div class="meta"><span class="tag ${x.seg === 'ON' ? 'on' : ''}">${x.seg}</span>${esc(x.canal)} · Pareto #${x.pos}${v ? ` · visitado ${fmtF(v)}` : ''}</div>${btnMapa(ubs.get(x.codigo))}</div>${v ? '' : opcionesMover(x)}</div>`; };
+  const pendUb = delDia.filter((x) => !x.cancel && !h.has(x.codigo) && (!fSeg || x.seg === fSeg) && ubs.get(x.codigo));
   const lista = delDia.filter((x) => !fSeg || x.seg === fSeg);
   const vends = [...new Set(lista.map((x) => x.vendedor))];
   const grupos = vends.map((vd) => { const l = lista.filter((x) => x.vendedor === vd);
@@ -708,6 +758,7 @@ function renderRuta() {
       <div class="note"><span class="ley plan"></span> por visitar · <span class="ley ok"></span> completo · <span class="ley atras"></span> atrasado · • visitas fuera de ruta. Toca un día.</div></div>
     <div class="card dia"><div class="cal-h"><b>${rDia ? diaTxt(rDia) : ''}${rDia === hoy() ? ' · HOY' : ''}</b><small>${delDia.filter((x) => !x.cancel).length} clientes</small></div>
       <div class="seg" id="rSeg">${[['', 'Todos'], ['OFF', 'OFF'], ['ON', 'ON']].map(([v, t]) => `<button data-v="${v}" class="${fSeg === v ? 'on' : ''}">${t}</button>`).join('')}</div>
+      ${pendUb.length ? `<button id="rMaps" class="btn primary full">🗺️ Recorrido en Google Maps (${pendUb.length} con ubicación, del más cercano al más lejano)</button>` : ''}
       ${grupos || '<p class="note">No hay clientes de ruta este día. Puedes agregar uno abajo.</p>'}
       ${fuera.length ? `<div class="vend"><div class="vend-h"><b>Fuera de ruta (${fuera.length})</b></div>${fuera.map((v) => `<div class="item hecho"><b>✅ ${esc(v.cliente)}</b><div class="meta"><span class="tag ${v.seg === 'ON' ? 'on' : ''}">${v.seg}</span>${esc(canalDe(v) || '')} · ${paretoDe(v).es ? `Pareto #${paretoDe(v).pos}` : 'No Pareto'} · ${v.seg === 'OFF' ? 'suma a Visitas OFF' : paretoDe(v).es ? 'suma a ON y Pareto ON' : 'suma a Visitas ON (no a Pareto)'}</div></div>`).join('')}</div>` : ''}
       <details><summary>+ Agregar cliente a este día</summary><input id="rBuscar" type="search" placeholder="Nombre o código" autocomplete="off"><div id="rRes"></div></details></div>
@@ -717,6 +768,7 @@ function renderRuta() {
   $$('#rSeg button').forEach((b) => (b.onclick = async () => { RUTA.fSeg = b.dataset.v; await guardarRuta(); renderRuta(); }));
   $$('#rutaBox [data-react]').forEach((b) => (b.onclick = async () => { const x = it.find((y) => y.id === b.dataset.react); delete x.cancel; await guardarRuta(); renderRuta(); }));
   $('#rPdf').onclick = reporteRuta;
+  if ($('#rMaps')) $('#rMaps').onclick = () => abrirRecorrido(pendUb.map((x) => ubs.get(x.codigo)));
   $$('#rutaBox [data-reg]').forEach((el) => (el.onclick = () => { const x = it.find((y) => y.id === el.dataset.reg); const c = byCode.get(x.codigo); volverA = 'ruta'; abrirVisita(c || null); }));
   $$('#rutaBox [data-mov]').forEach((s) => (s.onchange = async () => {
     const i = it.findIndex((y) => y.id === s.dataset.mov); if (!s.value) return;
@@ -752,6 +804,20 @@ function renderRuta() {
 }
 
 // Reporte de la ruta para compartir (plan + hecho), en PDF o Excel
+// Ordena los puntos desde donde estás, siempre al más cercano, para no ir de un extremo al otro.
+// Google Maps gratis acepta hasta 10 paradas por enlace: abre las 10 más cercanas.
+const distKm = (a, b) => { const r = Math.PI / 180, x = (b.lng - a.lng) * r * Math.cos((a.lat + b.lat) * r / 2), y = (b.lat - a.lat) * r; return Math.sqrt(x * x + y * y) * 6371; };
+async function abrirRecorrido(puntos) {
+  const w = window.open('about:blank', '_blank'); // se abre ya (el teléfono bloquea ventanas que llegan tarde)
+  let aqui = null; try { aqui = await leerGPS(); } catch (e) { /* sin GPS: empieza por el primero */ }
+  const resto = puntos.slice(), orden = []; let cur = aqui || resto[0];
+  while (resto.length) { let i = 0; resto.forEach((p, j) => { if (distKm(cur, p) < distKm(cur, resto[i])) i = j; }); cur = resto.splice(i, 1)[0]; orden.push(cur); }
+  const l = orden.slice(0, 10), dest = l.pop();
+  const url = `https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=${dest.lat},${dest.lng}${l.length ? '&waypoints=' + l.map((p) => `${p.lat},${p.lng}`).join('%7C') : ''}`;
+  if (w) w.location.href = url; else location.href = url;
+  if (orden.length > 10) toast('Google Maps abre 10 paradas a la vez. Cuando las termines, toca el botón otra vez.', 5000);
+}
+
 function reporteRuta() {
   const h = hechasRuta(); const it = RUTA.items.slice().sort((a, b) => a.fecha.localeCompare(b.fecha) || a.seg.localeCompare(b.seg) || a.vendedor.localeCompare(b.vendedor));
   const enRuta = new Set(it.map((x) => x.codigo));

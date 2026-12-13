@@ -12,7 +12,10 @@ var COLS = ['id', 'Fecha visita', 'Segmento', 'Canal', 'Cliente', 'Código', 'Ci
   'Fernet Branca', 'Branca Menta', 'Sernova', 'Carpano', 'Borghetti', 'Punt e Mes',
   'Precio Fernet 750', 'Precio Fernet 1000', 'Precio Carpano', 'Precio Sernova', 'Vaso Fernet', 'Vaso Carpano', 'Vaso Sernova',
   'Competencia', 'Acuerdo', 'Brandeo', 'Marca foco', 'Relacionamiento', 'Reporte stock', 'Observaciones', 'Próxima acción',
-  'Fotos', 'Cliente nuevo', 'Borrada', 'Actualizada', 'JSON'];
+  'Fotos', 'Cliente nuevo', 'Borrada', 'Actualizada', 'JSON',
+  'Latitud', 'Longitud', 'Precisión GPS (m)', 'Google Maps'];
+// La columna JSON se queda en su lugar (46) para no mover tus visitas viejas; la ubicación va después.
+var COL_JSON = COLS.indexOf('JSON') + 1;
 
 var LIBRO = 'Mis Visitas'; // nombre de tu Google Sheet
 
@@ -34,7 +37,10 @@ function libro_() {
 function hoja_() {
   var ss = libro_();
   var sh = ss.getSheetByName(HOJA);
-  if (!sh) { sh = ss.insertSheet(HOJA); sh.appendRow(COLS); sh.setFrozenRows(1); sh.hideColumns(COLS.length); }
+  if (!sh) { sh = ss.insertSheet(HOJA); sh.appendRow(COLS); sh.setFrozenRows(1); sh.hideColumns(COL_JSON); }
+  // Hoja vieja sin las columnas de ubicación: se agregan los títulos (no toca ninguna visita)
+  if (sh.getMaxColumns() < COLS.length) sh.insertColumnsAfter(sh.getMaxColumns(), COLS.length - sh.getMaxColumns());
+  if (sh.getRange(1, COLS.length).getValue() !== COLS[COLS.length - 1]) sh.getRange(1, 1, 1, COLS.length).setValues([COLS]);
   return sh;
 }
 function carpeta_() {
@@ -44,7 +50,7 @@ function carpeta_() {
 function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 
 function fila_(v) {
-  var e = v.ejec || {}, p = v.precios || {}, d = v.det || {}, o = v.porta || {};
+  var e = v.ejec || {}, p = v.precios || {}, d = v.det || {}, o = v.porta || {}, u = v.ubic;
   var k4 = v.seg === 'ON' && e.barra === 'SI' && e.menu === 'SI' && e.imagen === 'SI' ? 'SI' : '';
   return [v.id, v.fecha, v.seg, v.canal, v.cliente, v.codigo || '', v.ciudad, v.pareto, v.pareto_pos || '', k4,
     e.barra, e.menu, e.rrss, e.imagen, e.activacion, e.capacitacion, e.mueble, e.letrero, e.pop, e.degustacion,
@@ -53,7 +59,9 @@ function fila_(v) {
     (v.comp || []).map(function (c) { return c.m + (c.pres ? ' ' + c.pres : '') + (c.p != null ? ' (bot. ' + c.p + ')' : '') + (c.v != null ? ' (vaso ' + c.v + ')' : ''); }).join(' | '),
     d.acuerdo, d.brandeo, d.marca_foco, d.relacionamiento, d.reporte_stock, d.observaciones, d.proxima,
     (v.fotos || []).map(function (f) { return f.url || ''; }).filter(String).join(' '),
-    v.nuevo ? 'SI' : '', v.deleted ? 'SI' : '', new Date(v.updatedAt || Date.now()), JSON.stringify(v)]
+    v.nuevo ? 'SI' : '', v.deleted ? 'SI' : '', new Date(v.updatedAt || Date.now()), JSON.stringify(v),
+    u ? u.lat : '', u ? u.lng : '', u ? u.prec : '',
+    u ? 'https://www.google.com/maps/search/?api=1&query=' + u.lat + ',' + u.lng : '']
     .map(function (x) { return x == null ? '' : x; });
 }
 
@@ -91,7 +99,7 @@ function doPost(e) {
 function doGet(e) {
   if (e && e.parameter && e.parameter.action === 'list') {
     var sh = hoja_(); var n = sh.getLastRow();
-    var vs = n > 1 ? sh.getRange(2, COLS.length, n - 1, 1).getValues().map(function (r) { try { return JSON.parse(r[0]); } catch (x) { return null; } }).filter(Boolean) : [];
+    var vs = n > 1 ? sh.getRange(2, COL_JSON, n - 1, 1).getValues().map(function (r) { try { return JSON.parse(r[0]); } catch (x) { return null; } }).filter(Boolean) : [];
     return json_({ ok: true, visitas: vs });
   }
   return json_({ ok: true, app: 'Mis Visitas' });
