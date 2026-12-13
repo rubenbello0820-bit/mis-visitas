@@ -75,3 +75,9 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:6px;borde
 .item .meta .tag{margin:0 6px 0 0;font-size:11px}details.listos{margin:6px 0;padding:6px 10px}
 .dia #rSeg{margin:8px 0}
 .rep-logo{display:flex;align-items:center;gap:12px;border-bottom:3px solid #b3141c;padding-bottom:8px;margin-bottom:10px}.rep-logo img:first-child{height:56px}.rep-logo img:last-child{height:22px}
+.btn.maps{display:inline-block;padding:6px 10px;margin:6px 6px 0 0;font-size:13px;border-color:#1a73e8;color:#1a73e8;text-decoration:none}
+.ubic{margin-top:8px;font-size:14px;color:var(--mut)}
+.modal{position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:20px}
+.modal-box{background:var(--card);color:var(--ink);border-radius:16px;padding:18px;max-width:420px;width:100%;box-shadow:0 10px 30px rgba(0,0,0,.3)}
+.modal-t{font-size:18px;font-weight:700}.modal-box p{color:var(--mut);margin:10px 0 4px}
+.modal-box .btn{width:100%;padding:16px;font-size:17px}
