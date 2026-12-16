@@ -141,6 +141,8 @@ async function init() {
   setBase(base);
   VISITAS = await dbAll('visitas');
   RUTA = (await dbGet('kv', 'ruta')) || null;
+  BAJAS = (await dbGet('kv', 'bajas')) || [];
+  cargarProductos();
   await importarHistoricoSiHay();
   llenarSelects(); bindUI(); renderBusqueda(); renderSync(); bannerRuta();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
@@ -185,6 +187,7 @@ function ir(v) {
   if (v === 'panel') renderPanel();
   if (v === 'ajustes') renderAjustes();
   if (v === 'ruta') renderRuta();
+  if (v === 'bajas') renderBajas();
 }
 
 function bindUI() {
@@ -205,6 +208,7 @@ function bindUI() {
   $('#btnBackup').onclick = descargarRespaldo;
   $('#backupIn').onchange = cargarRespaldo;
   $('#btnReporte').onclick = reporteMensual;
+  bindBajas();
 }
 async function guardarCfg() { await dbPut('kv', CFG, 'config'); }
 
@@ -561,7 +565,7 @@ async function subirBase(e) {
 
 // ---------- Sincronización con Google Sheets (Apps Script) ----------
 let syncing = false;
-function pendientes() { return VISITAS.filter((v) => !v.synced).length; }
+function pendientes() { return VISITAS.filter((v) => !v.synced).length + (bajasSinServidor ? 0 : bajasPend()); }
 function renderSync(msg) {
   const p = pendientes(); const b = $('#syncBadge');
   b.textContent = !CFG.url ? '⚠️ Sin nube' : syncing ? '🔄 Sincronizando' : p ? `⏳ ${p} pendientes` : '☁️ Al día';
@@ -593,7 +597,9 @@ async function sincronizar(silencioso) {
       for (const id in marca) { const v = await dbGet('visitas', id); if (v && v.updatedAt === marca[id]) { v.synced = true; await dbPut('visitas', v); } }
     }
     VISITAS = await dbAll('visitas');
-    if (!silencioso) toast('☁️ Todo sincronizado');
+    // 3) bajas pendientes
+    await sincronizarBajas();
+    if (!silencioso) toast(bajasSinServidor ? '☁️ Visitas sincronizadas. Las bajas quedan en el teléfono hasta que actualices tu Apps Script.' : '☁️ Todo sincronizado', bajasSinServidor ? 5000 : 2500);
   } catch (e) { if (!silencioso) toast('No se pudo sincronizar ahora. Se reintenta solo. (' + e.message + ')', 5000); }
   finally { syncing = false; renderSync(); }
 }
@@ -602,13 +608,14 @@ async function recuperar() {
   try {
     const j = await (await fetch(CFG.url + '?action=list')).json(); let n = 0;
     for (const v of j.visitas || []) { const loc = await dbGet('visitas', v.id); if (!loc || (v.updatedAt || 0) > (loc.updatedAt || 0)) { v.synced = true; await dbPut('visitas', v); n++; } }
-    VISITAS = await dbAll('visitas'); renderSync(); renderBusqueda(); toast(`Recuperadas ${n} visitas desde Sheets`);
+    const nb = await recuperarBajas();
+    VISITAS = await dbAll('visitas'); renderSync(); renderBusqueda(); toast(`Recuperadas ${n} visitas${nb ? ` y ${nb} bajas` : ''} desde Sheets`);
   } catch (e) { toast('No se pudo recuperar: ' + e.message); }
 }
 
 // ---------- Respaldo manual ----------
 async function descargarRespaldo() {
-  const data = { app: 'misvisitas', fecha: hoy(), visitas: await dbAll('visitas'), fotos: await dbAll('fotos'), config: CFG, ruta: RUTA };
+  const data = { app: 'misvisitas', fecha: hoy(), visitas: await dbAll('visitas'), fotos: await dbAll('fotos'), config: CFG, ruta: RUTA, bajas: BAJAS };
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
   a.download = `respaldo-visitas-${hoy()}.json`; a.click();
 }
@@ -619,6 +626,7 @@ async function cargarRespaldo(e) {
     for (const v of d.visitas || []) { const loc = await dbGet('visitas', v.id); if (!loc || (v.updatedAt || 0) > (loc.updatedAt || 0)) { await dbPut('visitas', v); n++; } }
     for (const f of d.fotos || []) if (!(await dbGet('fotos', f.id))) await dbPut('fotos', f);
     if (d.ruta && !RUTA) { RUTA = d.ruta; await dbPut('kv', RUTA, 'ruta'); }
+    if (d.bajas) { const ids = new Set(BAJAS.map((b) => b.id)); for (const b of d.bajas) if (!ids.has(b.id)) BAJAS.push(b); await guardarBajas(); }
     VISITAS = await dbAll('visitas'); renderSync(); bannerRuta(); toast(`Respaldo cargado: ${n} visitas`);
   } catch (err) { toast('Archivo de respaldo no válido'); }
 }
@@ -848,6 +856,138 @@ function reporteRuta() {
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(filas.map(({ _f, ...f }) => f)), 'Ruta');
     XLSX.writeFile(wb, `Ruta ${RUTA.ciudad} ${RUTA.mes}.xlsx`);
   };
+}
+
+// ---------- Bajas (catálogo de botellas de la distribuidora: solo ItemCode + ItemName) ----------
+// El catálogo vive en productos.json (sin stock). Cada baja se guarda en el teléfono y se sube a la hoja "Bajas" de tu Sheet.
+const MOTIVOS = ['Degustación', 'Activación', 'Muestra a cliente', 'Evento', 'Rotura / merma', 'Otro'];
+// Tus marcas salen primero: Fernet Branca / Branca Menta (0601), Borghetti (0610), Carpano (0640), Sernova (0643)
+const MIS_PREF = ['0601', '0610', '0640', '0643'];
+let PRODUCTOS = []; let byItem = new Map(); let BAJAS = []; let bForm = null; let bajasSinServidor = false;
+const esMia = (p) => MIS_PREF.includes(p.codigo.slice(0, 4));
+async function cargarProductos() {
+  try {
+    const r = await fetch('productos.json'); if (!r.ok) return;
+    const j = await r.json();
+    PRODUCTOS = j.items.map(([codigo, nombre]) => ({ codigo, nombre, busq: norm(nombre + ' ' + codigo) }));
+    byItem = new Map(PRODUCTOS.map((p) => [p.codigo, p]));
+  } catch (e) { /* sin catálogo: se reintenta al abrir la pestaña */ }
+}
+async function guardarBajas() { await dbPut('kv', BAJAS, 'bajas'); renderSync(); }
+const bajasPend = () => BAJAS.filter((b) => !b.synced).length;
+function nuevaBajaForm(prev) { return { fecha: prev?.fecha || hoy(), item: null, cant: 1, motivo: prev?.motivo || 'Degustación', cli: prev?.cli || null }; }
+// Las que más usas primero (por cantidad de veces), luego tus marcas
+function sugeridos() {
+  const uso = new Map(); for (const b of BAJAS) if (!b.deleted) uso.set(b.codigo, (uso.get(b.codigo) || 0) + 1);
+  const usados = [...uso.keys()].sort((a, b) => uso.get(b) - uso.get(a)).map((c) => byItem.get(c)).filter(Boolean);
+  const mias = PRODUCTOS.filter((p) => esMia(p) && !uso.has(p.codigo));
+  return [...usados, ...mias];
+}
+function buscarProductos(q) {
+  const t = q.trim().toUpperCase(); if (byItem.has(t)) return [byItem.get(t)];
+  const parts = norm(q).split(/\s+/).filter(Boolean);
+  return PRODUCTOS.filter((p) => parts.every((x) => p.busq.includes(x))).sort((a, b) => esMia(b) - esMia(a));
+}
+async function renderBajas() {
+  if (!PRODUCTOS.length) await cargarProductos();
+  if (!bForm) bForm = nuevaBajaForm();
+  if (!$('#bMes').value) $('#bMes').value = hoy().slice(0, 7);
+  $('#bFecha').value = bForm.fecha; $('#bCant').value = bForm.cant;
+  $('#bMotivo').innerHTML = MOTIVOS.map((m) => `<button type="button" class="${m === bForm.motivo ? 'on' : ''}" data-m="${esc(m)}">${esc(m)}</button>`).join('');
+  $$('#bMotivo button').forEach((b) => (b.onclick = () => { bForm.motivo = b.dataset.m; renderBajas(); }));
+  renderBajaItem(); renderBajaCli(); renderListaBajas();
+}
+function renderBajaItem() {
+  const sel = $('#bSel'), res = $('#bRes'), q = $('#bQ').value;
+  if (bForm.item) {
+    sel.classList.remove('hidden'); res.innerHTML = ''; $('#bQ').classList.add('hidden');
+    sel.innerHTML = `<div><b>${esc(bForm.item.nombre)}</b><small>${esc(bForm.item.codigo)}</small></div><button type="button" title="Cambiar">✕</button>`;
+    sel.querySelector('button').onclick = () => { bForm.item = null; $('#bQ').value = ''; $('#bQ').classList.remove('hidden'); renderBajaItem(); $('#bQ').focus(); };
+    return;
+  }
+  sel.classList.add('hidden'); $('#bQ').classList.remove('hidden');
+  if (!PRODUCTOS.length) { res.innerHTML = '<p class="note">No se pudo cargar el catálogo de botellas. Abre la app con señal una vez.</p>'; return; }
+  const l = q.trim().length >= 2 ? buscarProductos(q) : sugeridos();
+  res.innerHTML = (q.trim().length < 2 ? '<div class="lbl">Tus botellas (escribe para buscar entre las ' + PRODUCTOS.length + ')</div>' : '') +
+    (l.slice(0, q.trim().length >= 2 ? 30 : 6).map((p) => `<div class="item" data-i="${esc(p.codigo)}"><b>${esc(p.nombre)}</b><div class="meta">${esc(p.codigo)}</div></div>`).join('') || '<p class="note">Sin resultados.</p>');
+  res.querySelectorAll('.item').forEach((el) => (el.onclick = () => { bForm.item = byItem.get(el.dataset.i); renderBajaItem(); }));
+}
+function renderBajaCli() {
+  const box = $('#bCliRes'), q = norm($('#bCli').value);
+  if (bForm.cli) { $('#bCli').value = bForm.cli.nombre; box.innerHTML = ''; return; }
+  if (q.length < 2) { box.innerHTML = ''; return; }
+  const parts = q.split(/\s+/); const exacto = byCode.get($('#bCli').value.trim().toUpperCase());
+  let l = BASE.list.filter((c) => parts.every((p) => c.busq.includes(p))).sort((a, b) => (a.ciudad === CIUDAD_DEF ? 0 : 1) - (b.ciudad === CIUDAD_DEF ? 0 : 1));
+  if (exacto && !l.includes(exacto)) l.unshift(exacto);
+  box.innerHTML = l.slice(0, 8).map((c) => `<div class="item" data-c="${esc(c.codigo)}"><b>${esc(c.nombre)}</b><div class="meta">${esc(c.codigo)} · ${esc(c.canal)} · ${esc(c.ciudad)}</div></div>`).join('');
+  box.querySelectorAll('.item').forEach((el) => (el.onclick = () => { const c = byCode.get(el.dataset.c); bForm.cli = { codigo: c.codigo, nombre: c.nombre }; renderBajaCli(); }));
+}
+function bajasDelMes() { const mes = $('#bMes').value; return BAJAS.filter((b) => !b.deleted && b.fecha.startsWith(mes)).sort((a, b) => b.fecha.localeCompare(a.fecha) || b.createdAt - a.createdAt); }
+function resumenBajas(l) {
+  const m = new Map();
+  for (const b of l) { const k = b.codigo; const r = m.get(k) || { codigo: k, nombre: b.nombre, cant: 0 }; r.cant += b.cant; m.set(k, r); }
+  return [...m.values()].sort((a, b) => b.cant - a.cant);
+}
+function renderListaBajas() {
+  const l = bajasDelMes(), res = resumenBajas(l);
+  $('#bResumen').innerHTML = l.length ? `<div class="card"><h3 style="margin-top:0">Total del mes: ${l.reduce((s, b) => s + b.cant, 0)} unidades</h3><table class="bres">${res.map((r) => `<tr><td><b>${esc(r.nombre)}</b><br><small>${esc(r.codigo)}</small></td><td>${r.cant}</td></tr>`).join('')}</table></div>` : '<p class="note">No hay bajas este mes.</p>';
+  $('#bList').innerHTML = l.map((b) => `<div class="item baja"><div><b>${b.cant} × ${esc(b.nombre)}</b><div class="meta">${fmtF(b.fecha)} · ${esc(b.codigo)} · ${esc(b.motivo)}${b.cliente ? ' · ' + esc(b.cliente) : ''}${b.obs ? ' · ' + esc(b.obs) : ''}${b.synced ? '' : ' · ⏳'}</div></div><button type="button" data-del="${b.id}" title="Borrar">🗑️</button></div>`).join('');
+  $$('#bList [data-del]').forEach((el) => (el.onclick = async () => {
+    const b = BAJAS.find((x) => x.id === el.dataset.del); if (!b || !(await preguntar('¿Borrar esta baja?', `${b.cant} × ${esc(b.nombre)}`, 'Borrar', 'No'))) return;
+    b.deleted = true; b.updatedAt = Date.now(); b.synced = false; await guardarBajas(); renderListaBajas(); sincronizar(true);
+  }));
+}
+async function guardarBaja() {
+  const cant = Math.round(num($('#bCant').value) || 0);
+  if (!bForm.item) return toast('Elige la botella');
+  if (cant < 1) return toast('Pon la cantidad');
+  const cliTxt = $('#bCli').value.trim();
+  const cli = bForm.cli && bForm.cli.nombre === cliTxt ? bForm.cli : (cliTxt ? { codigo: '', nombre: cliTxt } : null);
+  const t = Date.now();
+  BAJAS.push({ id: uid(), fecha: $('#bFecha').value || hoy(), codigo: bForm.item.codigo, nombre: bForm.item.nombre, cant, motivo: bForm.motivo,
+    cliCodigo: cli?.codigo || '', cliente: cli?.nombre || '', obs: $('#bObs').value.trim(), createdAt: t, updatedAt: t, synced: false });
+  await guardarBajas();
+  toast(`✅ Baja guardada: ${cant} × ${bForm.item.nombre}`);
+  // Deja fecha, motivo y cliente para cargar la siguiente botella más rápido
+  bForm = nuevaBajaForm({ fecha: $('#bFecha').value, motivo: bForm.motivo, cli }); $('#bQ').value = ''; $('#bObs').value = '';
+  $('#bMes').value = bForm.fecha.slice(0, 7); renderBajas(); sincronizar(true);
+}
+function excelBajas() {
+  if (!window.XLSX) return toast('Excel no disponible sin conexión la primera vez');
+  const l = bajasDelMes(), mes = $('#bMes').value; if (!l.length) return toast('No hay bajas en ese mes');
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(resumenBajas(l).map((r) => ({ ItemCode: r.codigo, ItemName: r.nombre, Cantidad: r.cant }))), 'Resumen');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(l.slice().reverse().map((b) => ({ Fecha: fmtF(b.fecha), ItemCode: b.codigo, ItemName: b.nombre, Cantidad: b.cant, Motivo: b.motivo, Cliente: b.cliente, 'Código cliente': b.cliCodigo, Nota: b.obs }))), 'Detalle');
+  XLSX.writeFile(wb, `Bajas ${mes}.xlsx`);
+}
+function bindBajas() {
+  $('#bQ').addEventListener('input', renderBajaItem);
+  $('#bCli').addEventListener('input', () => { bForm.cli = null; renderBajaCli(); });
+  $('#bFecha').onchange = () => { bForm.fecha = $('#bFecha').value; };
+  $('#bCant').oninput = () => { bForm.cant = Math.max(1, Math.round(num($('#bCant').value) || 1)); };
+  $('#bMenos').onclick = () => { bForm.cant = Math.max(1, (bForm.cant || 1) - 1); $('#bCant').value = bForm.cant; };
+  $('#bMas').onclick = () => { bForm.cant = (bForm.cant || 0) + 1; $('#bCant').value = bForm.cant; };
+  $('#bGuardar').onclick = guardarBaja;
+  $('#bMes').addEventListener('input', renderListaBajas);
+  $('#bXls').onclick = excelBajas;
+}
+// Sube las bajas pendientes a la hoja "Bajas". Si tu Apps Script todavía no tiene esta parte, quedan guardadas en el teléfono.
+async function sincronizarBajas() {
+  const pend = BAJAS.filter((b) => !b.synced); if (!pend.length) return;
+  try {
+    const marca = Object.fromEntries(pend.map((b) => [b.id, b.updatedAt]));
+    await post({ action: 'bajas', bajas: pend.map(({ synced, ...b }) => b) });
+    for (const b of BAJAS) if (marca[b.id] === b.updatedAt) b.synced = true;
+    bajasSinServidor = false; await guardarBajas();
+  } catch (e) { if (/desconocida/.test(e.message)) bajasSinServidor = true; else throw e; }
+}
+async function recuperarBajas() {
+  try {
+    const j = await (await fetch(CFG.url + '?action=bajas')).json(); if (!j.ok || !j.bajas) return 0;
+    let n = 0; const ids = new Map(BAJAS.map((b) => [b.id, b]));
+    for (const b of j.bajas) { const loc = ids.get(b.id); if (!loc || (b.updatedAt || 0) > (loc.updatedAt || 0)) { b.synced = true; if (loc) Object.assign(loc, b); else BAJAS.push(b); n++; } }
+    if (n) await guardarBajas(); return n;
+  } catch (e) { return 0; }
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && !window.__TEST__) init();

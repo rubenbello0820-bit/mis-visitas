@@ -65,6 +65,20 @@ function fila_(v) {
     .map(function (x) { return x == null ? '' : x; });
 }
 
+
+// ---------- Bajas (hoja "Bajas": una fila por baja, sin duplicar) ----------
+var HOJA_BAJAS = 'Bajas';
+var COLS_BAJAS = ['id', 'Fecha', 'ItemCode', 'ItemName', 'Cantidad', 'Motivo', 'Cliente', 'Código cliente', 'Nota', 'Borrada', 'Actualizada', 'JSON'];
+function hojaBajas_() {
+  var ss = libro_(); var sh = ss.getSheetByName(HOJA_BAJAS);
+  if (!sh) { sh = ss.insertSheet(HOJA_BAJAS); sh.appendRow(COLS_BAJAS); sh.setFrozenRows(1); sh.hideColumns(COLS_BAJAS.length); }
+  return sh;
+}
+function filaBaja_(b) {
+  return [b.id, b.fecha, b.codigo, b.nombre, b.cant, b.motivo, b.cliente, b.cliCodigo, b.obs, b.deleted ? 'SI' : '',
+    new Date(b.updatedAt || Date.now()), JSON.stringify(b)].map(function (x) { return x == null ? '' : x; });
+}
+
 function doPost(e) {
   var lock = LockService.getScriptLock(); lock.waitLock(30000);
   try {
@@ -89,6 +103,18 @@ function doPost(e) {
         : f.createFile(Utilities.newBlob(Utilities.base64Decode(b.data.split(',')[1]), 'image/jpeg', b.id + '.jpg'));
       return json_({ ok: true, url: file.getUrl() });
     }
+    if (b.action === 'bajas') {
+      var shb = hojaBajas_(); var nb = shb.getLastRow();
+      var idsb = nb > 1 ? shb.getRange(2, 1, nb - 1, 1).getValues().map(function (r) { return r[0]; }) : [];
+      var nuevasb = [];
+      b.bajas.forEach(function (x) {
+        var i = idsb.indexOf(x.id);
+        if (i >= 0) shb.getRange(i + 2, 1, 1, COLS_BAJAS.length).setValues([filaBaja_(x)]);
+        else nuevasb.push(filaBaja_(x));
+      });
+      if (nuevasb.length) shb.getRange(shb.getLastRow() + 1, 1, nuevasb.length, COLS_BAJAS.length).setValues(nuevasb);
+      return json_({ ok: true, n: b.bajas.length });
+    }
     return json_({ ok: false, error: 'acción desconocida' });
   } catch (err) {
     return json_({ ok: false, error: String(err) });
@@ -101,6 +127,11 @@ function doGet(e) {
     var sh = hoja_(); var n = sh.getLastRow();
     var vs = n > 1 ? sh.getRange(2, COL_JSON, n - 1, 1).getValues().map(function (r) { try { return JSON.parse(r[0]); } catch (x) { return null; } }).filter(Boolean) : [];
     return json_({ ok: true, visitas: vs });
+  }
+  if (e && e.parameter && e.parameter.action === 'bajas') {
+    var shb = hojaBajas_(); var nb = shb.getLastRow();
+    var bs = nb > 1 ? shb.getRange(2, COLS_BAJAS.length, nb - 1, 1).getValues().map(function (r) { try { return JSON.parse(r[0]); } catch (x) { return null; } }).filter(Boolean) : [];
+    return json_({ ok: true, bajas: bs });
   }
   return json_({ ok: true, app: 'Mis Visitas' });
 }

@@ -92,6 +92,30 @@
     <div id="rutaBox"></div>
   </section>
 
+  <!-- BAJAS -->
+  <section id="v-bajas" class="view">
+    <div class="card">
+      <h3 style="margin-top:0">Nueva baja</h3>
+      <input id="bQ" type="search" placeholder="Buscar botella: nombre o código (ej. fernet 750)" autocomplete="off">
+      <div id="bSel" class="bsel hidden"></div>
+      <div id="bRes" class="list"></div>
+      <div class="row2">
+        <label>Cantidad (unidades)<span class="qty"><button type="button" class="btn ghost" id="bMenos">−</button><input id="bCant" type="number" inputmode="numeric" min="1" value="1"><button type="button" class="btn ghost" id="bMas">+</button></span></label>
+        <label>Fecha<input id="bFecha" type="date"></label>
+      </div>
+      <div class="lbl">Motivo</div>
+      <div id="bMotivo" class="comp-btns"></div>
+      <label>Cliente (opcional)<input id="bCli" type="search" placeholder="Nombre o código del cliente" autocomplete="off"></label>
+      <div id="bCliRes" class="list"></div>
+      <label>Nota (opcional)<input id="bObs" type="text"></label>
+      <button id="bGuardar" class="btn primary full">Guardar baja</button>
+    </div>
+    <div class="chips"><input id="bMes" type="month"></div>
+    <div id="bResumen"></div>
+    <div id="bList" class="list"></div>
+    <button id="bXls" class="btn ghost full">📥 Descargar Excel de bajas del mes</button>
+  </section>
+
   <!-- HISTORIAL -->
   <section id="v-historial" class="view">
     <div class="chips">
@@ -162,6 +186,7 @@
 <nav id="tabs">
   <button data-v="registrar" class="on">➕<span>Registrar</span></button>
   <button data-v="ruta">🗺️<span>Ruta</span></button>
+  <button data-v="bajas">📦<span>Bajas</span></button>
   <button data-v="historial">🗂️<span>Historial</span></button>
   <button data-v="panel">📊<span>Panel</span></button>
   <button data-v="ajustes">⚙️<span>Ajustes</span></button>
